@@ -47,7 +47,7 @@ function resolveAutoStyle(shape: PolygonShape, requested: StitchStyle): StitchSt
   const perim = polygonPerimeter(shape.outer);
   if (perim < 1e-3) return "tatami";
   const avgWidth = (2 * area) / perim;
-  return avgWidth < 4.2 ? "satin" : "tatami";
+  return avgWidth < 6.0 ? "satin" : "tatami";
 }
 
 function generateRunningPolyline(
@@ -187,7 +187,45 @@ function generateTatamiFill(
   });
 }
 
-function generateSatinFill(
+/**
+ * Casts a ray from `origin` along unit vector `dir` and returns the closest
+ * positive intersection distance with any ring edge of `shape`.
+ */
+function raycastShapeBoundary(
+  origin: Point2D,
+  dir: Point2D,
+  shape: PolygonShape,
+  maxDist: number
+): number | null {
+  let bestT = Infinity;
+  const rings = [shape.outer, ...shape.holes];
+
+  for (const ring of rings) {
+    const n = ring.length;
+    if (n < 2) continue;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % n];
+      const sx = b.x - a.x;
+      const sy = b.y - a.y;
+      const denom = dir.x * sy - dir.y * sx;
+      if (Math.abs(denom) < 1e-9) continue;
+
+      const ox = a.x - origin.x;
+      const oy = a.y - origin.y;
+      const t = (ox * sy - oy * sx) / denom;
+      const u = (ox * dir.y - oy * dir.x) / denom;
+
+      if (t >= 0 && t <= maxDist && u >= -1e-4 && u <= 1 + 1e-4) {
+        if (t < bestT) bestT = t;
+      }
+    }
+  }
+
+  return bestT < Infinity ? bestT : null;
+}
+
+function generateSatinScanlineFallback(
   shape: PolygonShape,
   cfg: LayerStitchConfig
 ): StitchCommand[] {
@@ -209,7 +247,6 @@ function generateSatinFill(
     const xs = scanlineIntersections(rotated, y);
     if (xs.length < 2) continue;
 
-    // Zig-zag across each span
     for (let i = 0; i + 1 < xs.length; i += 2) {
       const xL = xs[i];
       const xR = xs[i + 1];
@@ -231,6 +268,265 @@ function generateSatinFill(
     const worldPt = rotatePoint({ x: cmd.x, y: cmd.y }, rad);
     return { x: worldPt.x, y: worldPt.y, type: cmd.type };
   });
+}
+
+/**
+ * Turning-angle Satin generator using Zhang-Suen medial-axis skeletonization
+ * + vector boundary ray-casting, so stitches automatically run perpendicular
+ * to strokes, stems, serifs, and curves.
+ */
+function generateSatinFill(
+  shape: PolygonShape,
+  cfg: LayerStitchConfig
+): StitchCommand[] {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of shape.outer) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const spanW = maxX - minX;
+  const spanH = maxY - minY;
+  const maxSpan = Math.max(spanW, spanH);
+  if (maxSpan < 0.3) return [];
+
+  // Grid resolution ~0.22mm, capped at 160x160 for speed
+  const cell = Math.max(0.22, maxSpan / 160);
+  const gw = Math.min(164, Math.ceil(spanW / cell) + 4);
+  const gh = Math.min(164, Math.ceil(spanH / cell) + 4);
+  const ox = minX - cell * 2;
+  const oy = minY - cell * 2;
+
+  const grid = new Uint8Array(gw * gh);
+  for (let y = 0; y < gh; y++) {
+    const wy = oy + (y + 0.5) * cell;
+    const xs = scanlineIntersections(shape, wy);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const gx0 = Math.max(1, Math.floor((xs[i] - ox) / cell));
+      const gx1 = Math.min(gw - 2, Math.ceil((xs[i + 1] - ox) / cell));
+      for (let x = gx0; x <= gx1; x++) {
+        grid[y * gw + x] = 1;
+      }
+    }
+  }
+
+  // Zhang-Suen thinning to extract 1-pixel medial axis
+  let changed = true;
+  let iter = 0;
+  const toRemove: number[] = [];
+
+  while (changed && iter < 40) {
+    changed = false;
+    iter++;
+    for (let step = 0; step < 2; step++) {
+      toRemove.length = 0;
+      for (let y = 1; y < gh - 1; y++) {
+        for (let x = 1; x < gw - 1; x++) {
+          const idx = y * gw + x;
+          if (grid[idx] === 0) continue;
+
+          const p2 = grid[(y - 1) * gw + x];
+          const p3 = grid[(y - 1) * gw + (x + 1)];
+          const p4 = grid[y * gw + (x + 1)];
+          const p5 = grid[(y + 1) * gw + (x + 1)];
+          const p6 = grid[(y + 1) * gw + x];
+          const p7 = grid[(y + 1) * gw + (x - 1)];
+          const p8 = grid[y * gw + (x - 1)];
+          const p9 = grid[(y - 1) * gw + (x - 1)];
+
+          const B = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+          if (B < 2 || B > 6) continue;
+
+          const A =
+            (p2 === 0 && p3 === 1 ? 1 : 0) +
+            (p3 === 0 && p4 === 1 ? 1 : 0) +
+            (p4 === 0 && p5 === 1 ? 1 : 0) +
+            (p5 === 0 && p6 === 1 ? 1 : 0) +
+            (p6 === 0 && p7 === 1 ? 1 : 0) +
+            (p7 === 0 && p8 === 1 ? 1 : 0) +
+            (p8 === 0 && p9 === 1 ? 1 : 0) +
+            (p9 === 0 && p2 === 1 ? 1 : 0);
+          if (A !== 1) continue;
+
+          if (step === 0) {
+            if (p2 * p4 * p6 === 0 && p4 * p6 * p8 === 0) toRemove.push(idx);
+          } else {
+            if (p2 * p4 * p8 === 0 && p2 * p6 * p8 === 0) toRemove.push(idx);
+          }
+        }
+      }
+      if (toRemove.length > 0) {
+        changed = true;
+        for (const idx of toRemove) grid[idx] = 0;
+      }
+    }
+  }
+
+  // Trace skeleton pixels into ordered polylines
+  const visited = new Uint8Array(gw * gh);
+  const branches: Point2D[][] = [];
+
+  const getNeighbors = (x: number, y: number): [number, number][] => {
+    const res: [number, number][] = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx >= 0 && nx < gw && ny >= 0 && ny < gh && grid[ny * gw + nx] === 1) {
+          res.push([nx, ny]);
+        }
+      }
+    }
+    return res;
+  };
+
+  // Start from endpoints (degree == 1) first, then any remaining pixels (loops)
+  const startCandidates: [number, number][] = [];
+  const loopCandidates: [number, number][] = [];
+  for (let y = 1; y < gh - 1; y++) {
+    for (let x = 1; x < gw - 1; x++) {
+      if (grid[y * gw + x] === 1) {
+        const deg = getNeighbors(x, y).length;
+        if (deg === 1) startCandidates.push([x, y]);
+        else loopCandidates.push([x, y]);
+      }
+    }
+  }
+
+  for (const [sx, sy] of [...startCandidates, ...loopCandidates]) {
+    if (visited[sy * gw + sx]) continue;
+    const branch: Point2D[] = [];
+    let cx = sx;
+    let cy = sy;
+
+    while (true) {
+      visited[cy * gw + cx] = 1;
+      branch.push({
+        x: ox + (cx + 0.5) * cell,
+        y: oy + (cy + 0.5) * cell,
+      });
+      const next = getNeighbors(cx, cy).find(([nx, ny]) => !visited[ny * gw + nx]);
+      if (!next) break;
+      cx = next[0];
+      cy = next[1];
+    }
+
+    if (branch.length >= 2) {
+      branches.push(branch);
+    }
+  }
+
+  if (branches.length === 0) {
+    return generateSatinScanlineFallback(shape, cfg);
+  }
+
+  // Resample each branch at stitch spacing and cast perpendicular rails to boundary
+  const spacing = Math.max(0.22, Math.min(0.4, cfg.densityMm));
+  const stitches: StitchCommand[] = [];
+  let lastPt: Point2D | null = null;
+  const maxRayDist = Math.max(10, maxSpan);
+
+  for (const branch of branches) {
+    // Simple 3-point moving average to smooth staircase pixelation of skeleton
+    const smoothed: Point2D[] = branch.map((p, i) => {
+      if (i === 0 || i === branch.length - 1) return p;
+      return {
+        x: (branch[i - 1].x + p.x * 2 + branch[i + 1].x) / 4,
+        y: (branch[i - 1].y + p.y * 2 + branch[i + 1].y) / 4,
+      };
+    });
+
+    // Walk along smoothed branch at `spacing` intervals
+    const samples: { pt: Point2D; normal: Point2D }[] = [];
+    let accDist = 0;
+    for (let i = 0; i < smoothed.length - 1; i++) {
+      const a = smoothed[i];
+      const b = smoothed[i + 1];
+      const segLen = dist(a, b);
+      if (segLen < 1e-4) continue;
+      const tx = (b.x - a.x) / segLen;
+      const ty = (b.y - a.y) / segLen;
+      const normal = { x: -ty, y: tx };
+
+      let t = accDist === 0 ? 0 : spacing - accDist;
+      while (t <= segLen) {
+        samples.push({
+          pt: { x: a.x + tx * t, y: a.y + ty * t },
+          normal,
+        });
+        t += spacing;
+      }
+      accDist = segLen - (t - spacing);
+    }
+
+    let prevA: Point2D | null = null;
+    let prevB: Point2D | null = null;
+
+    for (let sIdx = 0; sIdx < samples.length; sIdx++) {
+      const { pt, normal } = samples[sIdx];
+      const dPos = raycastShapeBoundary(pt, normal, shape, maxRayDist);
+      const dNeg = raycastShapeBoundary(
+        pt,
+        { x: -normal.x, y: -normal.y },
+        shape,
+        maxRayDist
+      );
+
+      if (dPos === null || dNeg === null) continue;
+      const totalW = dPos + dNeg;
+      if (totalW < 0.25 || totalW > 12.0) continue;
+
+      let pA = { x: pt.x + normal.x * dPos, y: pt.y + normal.y * dPos };
+      let pB = { x: pt.x - normal.x * dNeg, y: pt.y - normal.y * dNeg };
+
+      // Ink/Stitch short-stitch inset on tight inner curves to avoid thread buildup
+      if (sIdx % 2 === 1 && prevA && prevB) {
+        if (dist(prevA, pA) < 0.22 && dist(prevB, pB) > 0.32) {
+          pA = {
+            x: pA.x + (pt.x - pA.x) * 0.35,
+            y: pA.y + (pt.y - pA.y) * 0.35,
+          };
+        } else if (dist(prevB, pB) < 0.22 && dist(prevA, pA) > 0.32) {
+          pB = {
+            x: pB.x + (pt.x - pB.x) * 0.35,
+            y: pB.y + (pt.y - pB.y) * 0.35,
+          };
+        }
+      }
+      prevA = pA;
+      prevB = pB;
+
+      const first = sIdx % 2 === 0 ? pA : pB;
+      const second = sIdx % 2 === 0 ? pB : pA;
+
+      if (!lastPt || dist(lastPt, first) > 2.5) {
+        if (lastPt) stitches.push({ ...lastPt, type: "trim" });
+        stitches.push({ ...first, type: "jump" });
+      }
+      stitches.push({ ...first, type: "stitch" });
+
+      // Split wide satin stitches (> 7.5mm) with staggered midpoint to prevent snagging
+      if (totalW > 7.5) {
+        const tSplit = sIdx % 2 === 0 ? 0.45 : 0.55;
+        stitches.push({
+          x: first.x + (second.x - first.x) * tSplit,
+          y: first.y + (second.y - first.y) * tSplit,
+          type: "stitch",
+        });
+      }
+
+      stitches.push({ ...second, type: "stitch" });
+      lastPt = second;
+    }
+  }
+
+  return stitches.length >= 4 ? stitches : generateSatinScanlineFallback(shape, cfg);
 }
 
 export function digitizeDesign(

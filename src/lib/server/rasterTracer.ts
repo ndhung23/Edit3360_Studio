@@ -121,78 +121,90 @@ function quantizeColors(pixels: RGB[], k: number): { centroids: RGB[]; labels: I
 }
 
 /**
- * Extracts closed boundary loops from a binary mask using directed grid-edge tracing.
- * Grid cell (x, y) is inside if mask[y * w + x] === 1.
+ * Extracts closed boundary loops from a binary mask using Marching Squares
+ * (midpoint edge interpolation) so horizontal/vertical edges stay straight
+ * and curves/diagonals are smooth without pixel stair-stepping.
  */
 function traceMaskContours(mask: Uint8Array, w: number, h: number): Point2D[][] {
-  // Directed edges on the (w+1) x (h+1) vertex grid.
-  // Key: `${vx},${vy},${dir}` where dir: 0=right, 1=down, 2=left, 3=up
-  const nextMap = new Map<string, { nx: number; ny: number; dir: number }[]>();
-
-  const addEdge = (x0: number, y0: number, x1: number, y1: number, dir: number) => {
-    const key = `${x0},${y0}`;
-    const list = nextMap.get(key) ?? [];
-    list.push({ nx: x1, ny: y1, dir });
-    nextMap.set(key, list);
+  const isInside = (x: number, y: number): number => {
+    if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+    return mask[y * w + x] === 1 ? 1 : 0;
   };
 
-  const isInside = (x: number, y: number) => {
-    if (x < 0 || y < 0 || x >= w || y >= h) return false;
-    return mask[y * w + x] === 1;
+  // Directed segments between edge midpoints (using integer 2x coordinates to avoid float key issues)
+  // Edge midpoints in 2x grid:
+  // Top:    (2*x + 1, 2*y)
+  // Right:  (2*x + 2, 2*y + 1)
+  // Bottom: (2*x + 1, 2*y + 2)
+  // Left:   (2*x,     2*y + 1)
+  const nextMap = new Map<string, { nx: number; ny: number }[]>();
+
+  const addSeg = (x0: number, y0: number, x1: number, y1: number) => {
+    const k = `${x0},${y0}`;
+    const list = nextMap.get(k) ?? [];
+    list.push({ nx: x1, ny: y1 });
+    nextMap.set(k, list);
   };
 
-  // Keep inside on the right-hand side (clockwise in screen Y-down coords)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (!isInside(x, y)) continue;
-      if (!isInside(x, y - 1)) addEdge(x, y, x + 1, y, 0);         // top edge -> right
-      if (!isInside(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1, 1); // right edge -> down
-      if (!isInside(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1, 2); // bottom edge -> left
-      if (!isInside(x - 1, y)) addEdge(x, y + 1, x, y, 3);         // left edge -> up
+  for (let y = -1; y < h; y++) {
+    for (let x = -1; x < w; x++) {
+      const tl = isInside(x, y);
+      const tr = isInside(x + 1, y);
+      const br = isInside(x + 1, y + 1);
+      const bl = isInside(x, y + 1);
+      const code = (tl << 3) | (tr << 2) | (br << 1) | bl;
+      if (code === 0 || code === 15) continue;
+
+      const tx = 2 * x + 1, ty = 2 * y;
+      const rx = 2 * x + 2, ry = 2 * y + 1;
+      const bx = 2 * x + 1, by = 2 * y + 2;
+      const lx = 2 * x,     ly = 2 * y + 1;
+
+      // Keep inside on the right-hand side of directed segments
+      switch (code) {
+        case 1:  addSeg(lx, ly, bx, by); break;
+        case 2:  addSeg(bx, by, rx, ry); break;
+        case 3:  addSeg(lx, ly, rx, ry); break;
+        case 4:  addSeg(rx, ry, tx, ty); break;
+        case 5:  addSeg(lx, ly, tx, ty); addSeg(rx, ry, bx, by); break;
+        case 6:  addSeg(bx, by, tx, ty); break;
+        case 7:  addSeg(lx, ly, tx, ty); break;
+        case 8:  addSeg(tx, ty, lx, ly); break;
+        case 9:  addSeg(tx, ty, bx, by); break;
+        case 10: addSeg(tx, ty, rx, ry); addSeg(bx, by, lx, ly); break;
+        case 11: addSeg(tx, ty, rx, ry); break;
+        case 12: addSeg(rx, ry, lx, ly); break;
+        case 13: addSeg(rx, ry, bx, by); break;
+        case 14: addSeg(bx, by, lx, ly); break;
+      }
     }
   }
 
   const loops: Point2D[][] = [];
   const used = new Set<string>();
 
-  for (const [startKey, edges] of nextMap.entries()) {
-    for (const firstEdge of edges) {
-      const edgeId = `${startKey}->${firstEdge.nx},${firstEdge.ny}`;
-      if (used.has(edgeId)) continue;
+  for (const [startKey, outs] of nextMap.entries()) {
+    for (const first of outs) {
+      const firstId = `${startKey}->${first.nx},${first.ny}`;
+      if (used.has(firstId)) continue;
 
       const [sx, sy] = startKey.split(",").map(Number);
-      const loop: Point2D[] = [{ x: sx, y: sy }];
-      used.add(edgeId);
+      const loop: Point2D[] = [{ x: sx / 2, y: sy / 2 }];
+      used.add(firstId);
 
-      let cx = firstEdge.nx;
-      let cy = firstEdge.ny;
-      let prevDir = firstEdge.dir;
-
+      let cx = first.nx;
+      let cy = first.ny;
       let guard = 0;
+
       while ((cx !== sx || cy !== sy) && guard < w * h * 4) {
         guard++;
-        loop.push({ x: cx, y: cy });
-        const candidates = nextMap.get(`${cx},${cy}`);
-        if (!candidates || candidates.length === 0) break;
-
-        // Prefer turning right/straight over turning left to resolve saddle vertices cleanly
-        let chosen = candidates.find(
-          (e) => !used.has(`${cx},${cy}->${e.nx},${e.ny}`) && e.dir === (prevDir + 1) % 4
-        );
-        if (!chosen) {
-          chosen = candidates.find(
-            (e) => !used.has(`${cx},${cy}->${e.nx},${e.ny}`) && e.dir === prevDir
-          );
-        }
-        if (!chosen) {
-          chosen = candidates.find((e) => !used.has(`${cx},${cy}->${e.nx},${e.ny}`));
-        }
+        loop.push({ x: cx / 2, y: cy / 2 });
+        const cands = nextMap.get(`${cx},${cy}`);
+        const chosen = cands?.find((e) => !used.has(`${cx},${cy}->${e.nx},${e.ny}`));
         if (!chosen) break;
-
         used.add(`${cx},${cy}->${chosen.nx},${chosen.ny}`);
         cx = chosen.nx;
         cy = chosen.ny;
-        prevDir = chosen.dir;
       }
 
       if (loop.length >= 4) {
@@ -202,6 +214,67 @@ function traceMaskContours(mask: Uint8Array, w: number, h: number): Point2D[][] 
   }
 
   return loops;
+}
+
+/**
+ * VTracer-style corner-preserving smoothing:
+ * Locks sharp corners (turn angle >= cornerThresholdDeg) so serifs & 90-deg edges
+ * stay crisp, while smoothing curved segments using Chaikin relaxation.
+ */
+function smoothContourPreserveCorners(
+  pts: Point2D[],
+  cornerThresholdDeg = 52,
+  iterations = 2
+): Point2D[] {
+  if (pts.length < 4) return pts;
+  const cosThresh = Math.cos((cornerThresholdDeg * Math.PI) / 180);
+
+  let current = pts;
+  for (let iter = 0; iter < iterations; iter++) {
+    const n = current.length;
+    const isCorner = new Uint8Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const prev = current[(i - 1 + n) % n];
+      const curr = current[i];
+      const next = current[(i + 1) % n];
+
+      const v1x = curr.x - prev.x;
+      const v1y = curr.y - prev.y;
+      const v2x = next.x - curr.x;
+      const v2y = next.y - curr.y;
+      const len1 = Math.hypot(v1x, v1y);
+      const len2 = Math.hypot(v2x, v2y);
+
+      if (len1 < 1e-6 || len2 < 1e-6) {
+        isCorner[i] = 1;
+        continue;
+      }
+
+      const dot = (v1x * v2x + v1y * v2y) / (len1 * len2);
+      if (dot < cosThresh) {
+        isCorner[i] = 1;
+      }
+    }
+
+    const nextPts: Point2D[] = [];
+    for (let i = 0; i < n; i++) {
+      if (isCorner[i]) {
+        nextPts.push(current[i]);
+      } else {
+        const prev = current[(i - 1 + n) % n];
+        const curr = current[i];
+        const next = current[(i + 1) % n];
+        nextPts.push({
+          x: 0.25 * prev.x + 0.5 * curr.x + 0.25 * next.x,
+          y: 0.25 * prev.y + 0.5 * curr.y + 0.25 * next.y,
+        });
+      }
+    }
+    current = nextPts;
+  }
+
+  return current;
 }
 
 export async function traceRasterToVectors(
@@ -217,12 +290,12 @@ export async function traceRasterToVectors(
   const targetWidthMm = options.targetWidthMm ?? 90;
   const maxColors = Math.max(2, Math.min(15, options.maxColors ?? 8));
   const ignoreWhiteBg = options.ignoreWhiteBg ?? true;
-  const simplifyEpsilonMm = options.simplifyEpsilonMm ?? 0.35;
-  const minAreaMm2 = options.minAreaMm2 ?? 0.6;
+  const simplifyEpsilonMm = options.simplifyEpsilonMm ?? 0.04;
+  const minAreaMm2 = options.minAreaMm2 ?? 0.12;
 
-  // Resize for fast, clean vectorization
+  // Resize for crisp vectorization of text & serifs
   const resized = sharp(imageBuffer)
-    .resize({ width: 500, height: 500, fit: "inside", withoutEnlargement: true })
+    .resize({ width: 900, height: 900, fit: "inside", withoutEnlargement: true })
     .ensureAlpha();
 
   const { data, info } = await resized.raw().toBuffer({ resolveWithObject: true });
@@ -305,22 +378,23 @@ export async function traceRasterToVectors(
     const rawLoops = traceMaskContours(mask, w, h);
     if (rawLoops.length === 0) continue;
 
-    // Convert pixel coords to centered mm coords & run Clipper2 EvenOdd union to resolve holes cleanly
+    // Convert pixel coords to centered mm coords, apply corner-preserving smoothing,
+    // and run Clipper2 EvenOdd union to resolve holes cleanly
     const paths64 = new Paths64();
     for (const loop of rawLoops) {
-      const mmPts = loop.map((p) => ({
+      const smoothedLoop = smoothContourPreserveCorners(loop, 52, 2);
+      const mmPts = smoothedLoop.map((p) => ({
         x: (p.x - w / 2) * scale,
         y: (p.y - h / 2) * scale,
       }));
-      const simplified = simplifyPolygon(mmPts, simplifyEpsilonMm, true);
-      if (simplified.length >= 3) {
-        paths64.push(toPath64(simplified));
+      if (mmPts.length >= 3) {
+        paths64.push(toPath64(mmPts));
       }
     }
 
     if (paths64.length === 0) continue;
     const unified = Clipper.Union(paths64, undefined, FillRule.EvenOdd);
-    const cleaned = Clipper.simplifyPaths(unified, simplifyEpsilonMm * CLIPPER_SCALE * 0.5, true);
+    const cleaned = Clipper.simplifyPaths(unified, simplifyEpsilonMm * CLIPPER_SCALE, true);
     const shapes: PolygonShape[] = paths64ToShapes(cleaned).filter(
       (s) => polygonAreaMm2(s.outer) >= minAreaMm2
     );

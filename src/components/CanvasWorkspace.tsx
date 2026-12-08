@@ -59,6 +59,15 @@ function pointToSegmentDist(p: Point2D, a: Point2D, b: Point2D): { dist: number;
   return { dist: distPt(p, proj), proj };
 }
 
+function shadeHexColor(hex: string, delta: number): string {
+  const clean = hex.replace("#", "");
+  if (clean.length < 6) return hex;
+  const r = Math.max(0, Math.min(255, parseInt(clean.slice(0, 2), 16) + delta));
+  const g = Math.max(0, Math.min(255, parseInt(clean.slice(2, 4), 16) + delta));
+  const b = Math.max(0, Math.min(255, parseInt(clean.slice(4, 6), 16) + delta));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 export default function CanvasWorkspace({
   locale,
   layers,
@@ -84,6 +93,7 @@ export default function CanvasWorkspace({
   const [zoomPct, setZoomPct] = useState(100);
   const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
   const [cursorMm, setCursorMm] = useState<Point2D>({ x: 0, y: 0 });
+  const [darkFabric, setDarkFabric] = useState(true);
 
   // Drawing / dragging state
   const [draftPoints, setDraftPoints] = useState<Point2D[]>([]);
@@ -272,9 +282,26 @@ export default function CanvasWorkspace({
     const w = rect.width;
     const h = rect.height;
 
+    const isDark3D = viewMode === "3d_trueview" && darkFabric;
+
     // Background
-    ctx.fillStyle = "#f1f5f9";
+    ctx.fillStyle = isDark3D ? "#1c1f24" : "#f1f5f9";
     ctx.fillRect(0, 0, w, h);
+
+    // Subtle diagonal twill fabric weave in Dark 3D TrueView
+    if (isDark3D) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,255,255,0.028)";
+      ctx.lineWidth = 1;
+      const step = 6;
+      for (let d = -h; d < w + h; d += step) {
+        ctx.beginPath();
+        ctx.moveTo(d, 0);
+        ctx.lineTo(d - h * 0.5, h);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
 
     const originX = w / 2 + pan.x;
     const originY = h / 2 + pan.y;
@@ -290,14 +317,26 @@ export default function CanvasWorkspace({
 
     ctx.lineWidth = 1;
     for (let gx = minMmX; gx <= maxMmX; gx += gridStepMm) {
-      ctx.strokeStyle = gx === 0 ? "#cbd5e1" : "#e2e8f0";
+      ctx.strokeStyle = isDark3D
+        ? gx === 0
+          ? "rgba(255,255,255,0.14)"
+          : "rgba(255,255,255,0.04)"
+        : gx === 0
+        ? "#cbd5e1"
+        : "#e2e8f0";
       ctx.beginPath();
       ctx.moveTo(gx * pxPerMm, minMmY * pxPerMm);
       ctx.lineTo(gx * pxPerMm, maxMmY * pxPerMm);
       ctx.stroke();
     }
     for (let gy = minMmY; gy <= maxMmY; gy += gridStepMm) {
-      ctx.strokeStyle = gy === 0 ? "#cbd5e1" : "#e2e8f0";
+      ctx.strokeStyle = isDark3D
+        ? gy === 0
+          ? "rgba(255,255,255,0.14)"
+          : "rgba(255,255,255,0.04)"
+        : gy === 0
+        ? "#cbd5e1"
+        : "#e2e8f0";
       ctx.beginPath();
       ctx.moveTo(minMmX * pxPerMm, gy * pxPerMm);
       ctx.lineTo(maxMmX * pxPerMm, gy * pxPerMm);
@@ -458,25 +497,25 @@ export default function CanvasWorkspace({
           }
 
           if (is3D) {
-            // Subtle drop shadow under thread
-            ctx.strokeStyle = "rgba(0,0,0,0.28)";
-            ctx.lineWidth = threadWidthPx + 0.8;
+            const darkEnd = shadeHexColor(layer.colorHex, -48);
+            const brightMid = shadeHexColor(layer.colorHex, 32);
+
+            // Drop shadow under raised thread
+            ctx.strokeStyle = "rgba(0,0,0,0.42)";
+            ctx.lineWidth = threadWidthPx + 0.9;
             ctx.beginPath();
-            ctx.moveTo(x0 + 0.6, y0 + 0.8);
-            ctx.lineTo(x1 + 0.6, y1 + 0.8);
+            ctx.moveTo(x0 + 0.5, y0 + 0.9);
+            ctx.lineTo(x1 + 0.5, y1 + 0.9);
             ctx.stroke();
 
-            // Base thread body
-            ctx.strokeStyle = layer.colorHex;
+            // Cylindrical longitudinal gradient (dark needle entry -> glossy center -> dark exit)
+            const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+            grad.addColorStop(0, darkEnd);
+            grad.addColorStop(0.5, brightMid);
+            grad.addColorStop(1, darkEnd);
+
+            ctx.strokeStyle = grad;
             ctx.lineWidth = threadWidthPx;
-            ctx.beginPath();
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x1, y1);
-            ctx.stroke();
-
-            // Specular highlight along center of thread
-            ctx.strokeStyle = "rgba(255,255,255,0.26)";
-            ctx.lineWidth = Math.max(0.6, threadWidthPx * 0.32);
             ctx.beginPath();
             ctx.moveTo(x0, y0);
             ctx.lineTo(x1, y1);
@@ -569,6 +608,7 @@ export default function CanvasWorkspace({
     shapeDragStart,
     shapeDragCurrent,
     selectedNode,
+    darkFabric,
   ]);
 
   // Mouse handlers
@@ -865,6 +905,18 @@ export default function CanvasWorkspace({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {viewMode === "3d_trueview" && (
+            <button
+              onClick={() => setDarkFabric((v) => !v)}
+              className={`px-2.5 py-1 rounded border text-[11px] font-medium mr-1 ${
+                darkFabric
+                  ? "bg-slate-800 text-white border-slate-700"
+                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+              }`}
+            >
+              {darkFabric ? "Dark Fabric" : "Light Fabric"}
+            </button>
+          )}
           <button
             onClick={() => setZoomPct((z) => Math.max(20, z - 20))}
             className="px-2 py-1 rounded border border-slate-200 hover:bg-slate-100 text-slate-700 font-medium"
