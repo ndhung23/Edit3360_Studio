@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { DigitizedDesign } from "@/types/embroidery";
 import { exportDstBuffer } from "@/lib/server/exporters/dstExporter";
 import { exportPesBuffer } from "@/lib/server/exporters/pesExporter";
-import { EmbExportNotAvailableError, exportEmbBuffer } from "@/lib/server/exporters/embExporter";
+import { EmbExportNotAvailableError, exportEmbBufferAsync } from "@/lib/server/exporters/embExporter";
 
 export const runtime = "nodejs";
 
@@ -44,7 +44,7 @@ export async function POST(
     }
 
     if (fmt === "emb") {
-      const buf = exportEmbBuffer(design);
+      const buf = await exportEmbBufferAsync(design);
       return new NextResponse(new Uint8Array(buf), {
         status: 200,
         headers: {

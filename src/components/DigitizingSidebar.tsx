@@ -126,7 +126,7 @@ export default function DigitizingSidebar({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp"
+              accept=".svg,.png,.jpg,.jpeg,.webp,.emb,image/svg+xml,image/png,image/jpeg,image/webp"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];

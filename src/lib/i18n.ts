@@ -24,10 +24,10 @@ export const TRANSLATIONS = {
       deleteSelected: "Xóa đối tượng đã chọn (Del)",
     },
     sidebar: {
-      importTitle: "1. Nhập Ảnh / Vector (SVG / PNG)",
+      importTitle: "1. Nhập Ảnh / Vector (SVG / PNG / EMB)",
       objectsCount: "đối tượng",
       tracing: "Đang tách màu & vectorize...",
-      dropzoneTitle: "Kéo thả hoặc chọn file SVG, PNG, JPG",
+      dropzoneTitle: "Kéo thả hoặc chọn SVG, PNG, JPG, EMB",
       dropzoneSub: "Tự động tách layer màu sang Clipper2",
       targetSize: "Kích thước mục tiêu (mm)",
       presets: {
@@ -129,10 +129,10 @@ export const TRANSLATIONS = {
       deleteSelected: "Delete Selected (Del)",
     },
     sidebar: {
-      importTitle: "1. Import Artwork (SVG / PNG)",
+      importTitle: "1. Import Artwork (SVG / PNG / EMB)",
       objectsCount: "objects",
       tracing: "Tracing colors & contours...",
-      dropzoneTitle: "Drag & drop or select SVG, PNG, JPG",
+      dropzoneTitle: "Drag & drop or select SVG, PNG, JPG, EMB",
       dropzoneSub: "Auto-splits color layers into Clipper2",
       targetSize: "Target Size (mm)",
       presets: {

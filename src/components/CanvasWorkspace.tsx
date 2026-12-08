@@ -30,6 +30,7 @@ interface CanvasWorkspaceProps {
   digitizedDesign: DigitizedDesign | null;
   previewImageUrl: string | null;
   onSelectObjects: (ids: string[]) => void;
+  onInteractionStart?: () => void;
   onUpdateObject: (obj: VectorObject) => void;
   onAddObject: (obj: VectorObject) => void;
   onDeleteSelected: () => void;
@@ -71,6 +72,7 @@ export default function CanvasWorkspace({
   digitizedDesign,
   previewImageUrl,
   onSelectObjects,
+  onInteractionStart,
   onUpdateObject,
   onAddObject,
   onDeleteSelected,
@@ -88,8 +90,11 @@ export default function CanvasWorkspace({
   const [shapeDragStart, setShapeDragStart] = useState<Point2D | null>(null);
   const [shapeDragCurrent, setShapeDragCurrent] = useState<Point2D | null>(null);
   const [isPanning, setIsPanning] = useState(false);
+  const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [panStartScreen, setPanStartScreen] = useState<Point2D>({ x: 0, y: 0 });
   const [panStartOffset, setPanStartOffset] = useState<Point2D>({ x: 0, y: 0 });
+  const emptyPanClickRef = useRef(false);
+  const panMovedRef = useRef(false);
 
   // Object move drag
   const [isMovingObjects, setIsMovingObjects] = useState(false);
@@ -132,7 +137,7 @@ export default function CanvasWorkspace({
     [pan, pxPerMm]
   );
 
-  // Keyboard shortcuts (Delete, Enter, Escape)
+  // Keyboard shortcuts (Delete, Enter, Escape, Zoom, Space-pan)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
@@ -143,11 +148,38 @@ export default function CanvasWorkspace({
         return;
       }
 
+      if (e.code === "Space") {
+        e.preventDefault();
+        setIsSpacePressed(true);
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if ((mod && e.key === "0") || (!mod && e.key === "0")) {
+        e.preventDefault();
+        setZoomPct(100);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        setZoomPct((z) => Math.min(500, Math.round(z * 1.15)));
+        return;
+      }
+      if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        setZoomPct((z) => Math.max(20, Math.round(z * 0.87)));
+        return;
+      }
+
       if (e.key === "Escape") {
         setDraftPoints([]);
         setShapeDragStart(null);
         setShapeDragCurrent(null);
         setSelectedNode(null);
+        if (draftPoints.length === 0 && !shapeDragStart) {
+          onSelectObjects([]);
+        }
       } else if (e.key === "Enter" && draftPoints.length >= 2) {
         finishDraftShape();
       } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -159,6 +191,7 @@ export default function CanvasWorkspace({
                 ? [...obj.geometry.outer]
                 : [...obj.geometry.holes[selectedNode.ringIndex]];
             if (ring.length > 3 || (obj.type === "polyline" && ring.length > 2)) {
+              onInteractionStart?.();
               ring.splice(selectedNode.pointIndex, 1);
               const nextGeom =
                 selectedNode.ringIndex === -1
@@ -179,8 +212,25 @@ export default function CanvasWorkspace({
       }
     };
 
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        setIsSpacePressed(false);
+      }
+    };
+
+    const handleBlur = () => {
+      setIsSpacePressed(false);
+      setIsPanning(false);
+    };
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+    };
   });
 
   const finishDraftShape = () => {
@@ -525,8 +575,10 @@ export default function CanvasWorkspace({
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const mm = screenToMm(e.clientX, e.clientY);
 
-    // Middle click or pan tool
-    if (e.button === 1 || tool === "pan") {
+    // Middle click, pan tool, or Space + left click
+    if (e.button === 1 || tool === "pan" || (e.button === 0 && isSpacePressed)) {
+      emptyPanClickRef.current = false;
+      panMovedRef.current = false;
       setIsPanning(true);
       setPanStartScreen({ x: e.clientX, y: e.clientY });
       setPanStartOffset({ ...pan });
@@ -567,6 +619,7 @@ export default function CanvasWorkspace({
         for (const { ringIdx, pts } of rings) {
           for (let pIdx = 0; pIdx < pts.length; pIdx++) {
             if (distPt(mm, pts[pIdx]) <= hitThresholdMm) {
+              onInteractionStart?.();
               setSelectedNode({ objectId: obj.id, ringIndex: ringIdx, pointIndex: pIdx });
               setIsDraggingNode(true);
               return;
@@ -586,6 +639,7 @@ export default function CanvasWorkspace({
           const b = pts[(i + 1) % pts.length];
           const { dist: d, proj } = pointToSegmentDist(mm, a, b);
           if (d <= hitThresholdMm) {
+            onInteractionStart?.();
             const nextOuter = [...pts];
             nextOuter.splice(i + 1, 0, proj);
             onUpdateObject({
@@ -629,6 +683,7 @@ export default function CanvasWorkspace({
       }
 
       if (tool === "select") {
+        onInteractionStart?.();
         setIsMovingObjects(true);
         setMoveStartMm(mm);
         const snap = new Map<string, VectorObject>();
@@ -640,8 +695,17 @@ export default function CanvasWorkspace({
         setMoveOriginalGeoms(snap);
       }
     } else if (!e.shiftKey) {
-      onSelectObjects([]);
-      setSelectedNode(null);
+      // Left-click & drag on empty canvas pans the view; plain click deselects
+      if (tool === "select") {
+        emptyPanClickRef.current = true;
+        panMovedRef.current = false;
+        setIsPanning(true);
+        setPanStartScreen({ x: e.clientX, y: e.clientY });
+        setPanStartOffset({ ...pan });
+      } else {
+        onSelectObjects([]);
+        setSelectedNode(null);
+      }
     }
   };
 
@@ -650,9 +714,14 @@ export default function CanvasWorkspace({
     setCursorMm(mm);
 
     if (isPanning) {
+      const dx = e.clientX - panStartScreen.x;
+      const dy = e.clientY - panStartScreen.y;
+      if (Math.hypot(dx, dy) > 3) {
+        panMovedRef.current = true;
+      }
       setPan({
-        x: panStartOffset.x + (e.clientX - panStartScreen.x),
-        y: panStartOffset.y + (e.clientY - panStartScreen.y),
+        x: panStartOffset.x + dx,
+        y: panStartOffset.y + dy,
       });
       return;
     }
@@ -705,6 +774,12 @@ export default function CanvasWorkspace({
   };
 
   const handleMouseUp = () => {
+    if (isPanning && emptyPanClickRef.current && !panMovedRef.current) {
+      onSelectObjects([]);
+      setSelectedNode(null);
+    }
+    emptyPanClickRef.current = false;
+    panMovedRef.current = false;
     setIsPanning(false);
     setIsMovingObjects(false);
     setIsDraggingNode(false);
@@ -739,10 +814,39 @@ export default function CanvasWorkspace({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setZoomPct((z) => Math.max(20, Math.min(500, Math.round(z * factor))));
-  };
+  // Smooth cursor-centered wheel zoom (non-passive to prevent browser scroll/zoom)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const w = rect.width;
+      const h = rect.height;
+
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const nextZoom = Math.max(20, Math.min(500, Math.round(zoomPct * factor)));
+      if (nextZoom === zoomPct) return;
+
+      const oldPxPerMm = BASE_PX_PER_MM * (zoomPct / 100);
+      const newPxPerMm = BASE_PX_PER_MM * (nextZoom / 100);
+
+      const mmX = (sx - (w / 2 + pan.x)) / oldPxPerMm;
+      const mmY = (sy - (h / 2 + pan.y)) / oldPxPerMm;
+
+      setZoomPct(nextZoom);
+      setPan({
+        x: sx - w / 2 - mmX * newPxPerMm,
+        y: sy - h / 2 - mmY * newPxPerMm,
+      });
+    };
+
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [zoomPct, pan]);
 
   const t = TRANSLATIONS[locale].canvas;
 
@@ -793,10 +897,10 @@ export default function CanvasWorkspace({
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseUp}
           onDoubleClick={finishDraftShape}
-          onWheel={handleWheel}
           className={`w-full h-full block ${
-            tool === "pan" || isPanning
+            tool === "pan" || isPanning || isSpacePressed
               ? "cursor-grab active:cursor-grabbing"
               : tool === "select"
               ? "cursor-default"

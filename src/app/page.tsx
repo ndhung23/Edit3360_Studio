@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   MousePointer2,
   Spline,
@@ -12,6 +12,8 @@ import {
   Download,
   Trash2,
   Globe,
+  Undo2,
+  Redo2,
 } from "lucide-react";
 import { TRANSLATIONS, type Locale } from "@/lib/i18n";
 import type {
@@ -70,10 +72,260 @@ export default function StudioPage() {
   const [isDigitizing, setIsDigitizing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  // Undo / Redo history & Clipboard
+  interface HistorySnapshot {
+    layers: Layer[];
+    objects: VectorObject[];
+  }
+  const [historyPast, setHistoryPast] = useState<HistorySnapshot[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<HistorySnapshot[]>([]);
+  const clipboardRef = useRef<VectorObject[]>([]);
+
+  const pushHistory = useCallback(() => {
+    setHistoryPast((prev) => [
+      ...prev.slice(-49),
+      {
+        layers: structuredClone(layers),
+        objects: structuredClone(objects),
+      },
+    ]);
+    setHistoryFuture([]);
+  }, [layers, objects]);
+
+  const handleUndo = useCallback(() => {
+    if (historyPast.length === 0) return;
+    const previous = historyPast[historyPast.length - 1];
+    const currentSnapshot: HistorySnapshot = {
+      layers: structuredClone(layers),
+      objects: structuredClone(objects),
+    };
+    setHistoryPast((prev) => prev.slice(0, -1));
+    setHistoryFuture((prev) => [...prev, currentSnapshot]);
+    setLayers(previous.layers);
+    setObjects(previous.objects);
+    setSelectedObjectIds((prev) =>
+      prev.filter((id) => previous.objects.some((o) => o.id === id))
+    );
+  }, [historyPast, layers, objects]);
+
+  const handleRedo = useCallback(() => {
+    if (historyFuture.length === 0) return;
+    const next = historyFuture[historyFuture.length - 1];
+    const currentSnapshot: HistorySnapshot = {
+      layers: structuredClone(layers),
+      objects: structuredClone(objects),
+    };
+    setHistoryFuture((prev) => prev.slice(0, -1));
+    setHistoryPast((prev) => [...prev, currentSnapshot]);
+    setLayers(next.layers);
+    setObjects(next.objects);
+    setSelectedObjectIds((prev) =>
+      prev.filter((id) => next.objects.some((o) => o.id === id))
+    );
+  }, [historyFuture, layers, objects]);
+
+  const handleDuplicateObjects = useCallback(
+    (sourceObjs: VectorObject[]) => {
+      if (sourceObjs.length === 0) return;
+      pushHistory();
+      const offsetMm = 5;
+      const cloned: VectorObject[] = sourceObjs.map((o, idx) => ({
+        ...structuredClone(o),
+        id: `obj-dup-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        name: `${o.name} (Copy)`,
+        geometry: {
+          outer: o.geometry.outer.map((p) => ({ x: p.x + offsetMm, y: p.y + offsetMm })),
+          holes: o.geometry.holes.map((h) =>
+            h.map((p) => ({ x: p.x + offsetMm, y: p.y + offsetMm }))
+          ),
+        },
+      }));
+      setObjects((prev) => [...prev, ...cloned]);
+      setSelectedObjectIds(cloned.map((c) => c.id));
+    },
+    [pushHistory]
+  );
+
+  // Global Edit & Tool Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      // Undo: Ctrl+Z
+      if (mod && !e.shiftKey && key === "z") {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      // Redo: Ctrl+Y or Ctrl+Shift+Z
+      if ((mod && key === "y") || (mod && e.shiftKey && key === "z")) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      // Select All: Ctrl+A
+      if (mod && key === "a") {
+        e.preventDefault();
+        const layerMap = new Map(layers.map((l) => [l.id, l]));
+        const selectableIds = objects
+          .filter((o) => {
+            const l = layerMap.get(o.layerId);
+            return !l || (l.visible && !l.locked);
+          })
+          .map((o) => o.id);
+        setSelectedObjectIds(selectableIds);
+        return;
+      }
+      // Copy: Ctrl+C
+      if (mod && key === "c") {
+        if (selectedObjectIds.length > 0) {
+          e.preventDefault();
+          clipboardRef.current = structuredClone(
+            objects.filter((o) => selectedObjectIds.includes(o.id))
+          );
+        }
+        return;
+      }
+      // Paste: Ctrl+V
+      if (mod && key === "v") {
+        if (clipboardRef.current.length > 0) {
+          e.preventDefault();
+          handleDuplicateObjects(clipboardRef.current);
+        }
+        return;
+      }
+      // Duplicate: Ctrl+D
+      if (mod && key === "d") {
+        if (selectedObjectIds.length > 0) {
+          e.preventDefault();
+          handleDuplicateObjects(
+            objects.filter((o) => selectedObjectIds.includes(o.id))
+          );
+        }
+        return;
+      }
+
+      // Arrow keys: Nudge selected objects (0.5mm, Shift = 2mm)
+      if (
+        !mod &&
+        !e.altKey &&
+        selectedObjectIds.length > 0 &&
+        (e.key === "ArrowUp" ||
+          e.key === "ArrowDown" ||
+          e.key === "ArrowLeft" ||
+          e.key === "ArrowRight")
+      ) {
+        e.preventDefault();
+        if (!e.repeat) {
+          pushHistory();
+        }
+        const step = e.shiftKey ? 2 : 0.5;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        setObjects((prev) =>
+          prev.map((o) =>
+            selectedObjectIds.includes(o.id)
+              ? {
+                  ...o,
+                  geometry: {
+                    outer: o.geometry.outer.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+                    holes: o.geometry.holes.map((h) =>
+                      h.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+                    ),
+                  },
+                }
+              : o
+          )
+        );
+        return;
+      }
+
+      // Single-key tool shortcuts (when no modifier key is held)
+      if (!mod && !e.altKey && !e.shiftKey) {
+        const toolMap: Record<string, EditorTool> = {
+          v: "select",
+          a: "node_edit",
+          n: "node_edit",
+          p: "draw_polygon",
+          l: "draw_polyline",
+          r: "draw_rect",
+          e: "draw_ellipse",
+          o: "draw_ellipse",
+          h: "pan",
+        };
+        const mapped = toolMap[key];
+        if (mapped) {
+          e.preventDefault();
+          setTool(mapped);
+          if (viewMode !== "vector") setViewMode("vector");
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    handleUndo,
+    handleRedo,
+    handleDuplicateObjects,
+    pushHistory,
+    layers,
+    objects,
+    selectedObjectIds,
+    viewMode,
+  ]);
+
   const handleImportFile = async (file: File) => {
     setStatusMessage(null);
     const baseName = file.name.replace(/\.[^.]+$/, "");
     setDesignName(baseName);
+
+    if (file.name.toLowerCase().endsWith(".emb")) {
+      setIsTracing(true);
+      try {
+        const form = new FormData();
+        form.append("file", file);
+
+        const res = await fetch("/api/import/emb", {
+          method: "POST",
+          body: form,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "EMB import failed");
+
+        if (data.previewDataUrl) {
+          setPreviewImageUrl(data.previewDataUrl);
+        }
+        if (Array.isArray(data.layers) && data.layers.length > 0) {
+          setLayers(data.layers);
+          setObjects(data.objects ?? []);
+          setActiveLayerId(data.layers[0].id);
+          setSelectedObjectIds([]);
+          setDigitizedDesign(data.digitizedDesign ?? null);
+          setViewMode(data.digitizedDesign ? "3d_trueview" : "vector");
+          setStatusMessage(
+            `EMB (${data.mode}): ${data.digitizedDesign?.totalStitches?.toLocaleString() ?? 0} stitches • ${data.layers.length} layers`
+          );
+        } else {
+          setViewMode(data.previewDataUrl ? "original" : "vector");
+          setStatusMessage(data.message || "EMB OLE2 inspected.");
+        }
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : "EMB import error");
+      } finally {
+        setIsTracing(false);
+      }
+      return;
+    }
 
     if (file.name.toLowerCase().endsWith(".svg") || file.type === "image/svg+xml") {
       try {
@@ -196,6 +448,7 @@ export default function StudioPage() {
       (o) => selectedObjectIds.includes(o.id) && o.type === "polygon"
     );
     if (selectedPolys.length < 2) return;
+    pushHistory();
 
     const [first, ...rest] = selectedPolys;
     const resultShapes = booleanOp(
@@ -219,6 +472,7 @@ export default function StudioPage() {
   };
 
   const handleClipperOffset = (deltaMm: number) => {
+    pushHistory();
     const nextObjects: VectorObject[] = [];
     const nextSelected: string[] = [];
 
@@ -240,6 +494,7 @@ export default function StudioPage() {
   };
 
   const handleAddLayer = () => {
+    pushHistory();
     const idx = layers.length + 1;
     const newLayer: Layer = {
       id: `layer-${idx}-${Date.now()}`,
@@ -266,12 +521,14 @@ export default function StudioPage() {
     const idx = sorted.findIndex((l) => l.id === layerId);
     const targetIdx = idx + dir;
     if (idx < 0 || targetIdx < 0 || targetIdx >= sorted.length) return;
+    pushHistory();
     [sorted[idx], sorted[targetIdx]] = [sorted[targetIdx], sorted[idx]];
     setLayers(sorted.map((l, i) => ({ ...l, order: i })));
   };
 
   const handleDeleteLayer = (layerId: string) => {
     if (layers.length <= 1) return;
+    pushHistory();
     const nextLayers = layers.filter((l) => l.id !== layerId);
     setLayers(nextLayers);
     setObjects((prev) => prev.filter((o) => o.layerId !== layerId));
@@ -280,14 +537,14 @@ export default function StudioPage() {
     }
   };
 
-  const tools: { id: EditorTool; label: string; icon: React.ReactNode }[] = [
-    { id: "select", label: t.tools.select, icon: <MousePointer2 className="w-4 h-4" /> },
-    { id: "node_edit", label: t.tools.node_edit, icon: <Spline className="w-4 h-4" /> },
-    { id: "draw_polygon", label: t.tools.draw_polygon, icon: <Pentagon className="w-4 h-4" /> },
-    { id: "draw_polyline", label: t.tools.draw_polyline, icon: <Minus className="w-4 h-4" /> },
-    { id: "draw_rect", label: t.tools.draw_rect, icon: <Square className="w-4 h-4" /> },
-    { id: "draw_ellipse", label: t.tools.draw_ellipse, icon: <Circle className="w-4 h-4" /> },
-    { id: "pan", label: t.tools.pan, icon: <Hand className="w-4 h-4" /> },
+  const tools: { id: EditorTool; label: string; shortcut: string; icon: React.ReactNode }[] = [
+    { id: "select", label: t.tools.select, shortcut: "V", icon: <MousePointer2 className="w-4 h-4" /> },
+    { id: "node_edit", label: t.tools.node_edit, shortcut: "A", icon: <Spline className="w-4 h-4" /> },
+    { id: "draw_polygon", label: t.tools.draw_polygon, shortcut: "P", icon: <Pentagon className="w-4 h-4" /> },
+    { id: "draw_polyline", label: t.tools.draw_polyline, shortcut: "L", icon: <Minus className="w-4 h-4" /> },
+    { id: "draw_rect", label: t.tools.draw_rect, shortcut: "R", icon: <Square className="w-4 h-4" /> },
+    { id: "draw_ellipse", label: t.tools.draw_ellipse, shortcut: "E", icon: <Circle className="w-4 h-4" /> },
+    { id: "pan", label: t.tools.pan, shortcut: "H", icon: <Hand className="w-4 h-4" /> },
   ];
 
   return (
@@ -417,7 +674,7 @@ export default function StudioPage() {
           {tools.map((t) => (
             <button
               key={t.id}
-              title={t.label}
+              title={`${t.label} (${t.shortcut})`}
               onClick={() => {
                 setTool(t.id);
                 if (viewMode !== "vector") setViewMode("vector");
@@ -433,9 +690,26 @@ export default function StudioPage() {
           ))}
           <div className="w-6 border-t border-slate-200 my-1" />
           <button
+            title="Undo (Ctrl+Z)"
+            disabled={historyPast.length === 0}
+            onClick={handleUndo}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            title="Redo (Ctrl+Y)"
+            disabled={historyFuture.length === 0}
+            onClick={handleRedo}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+          <button
             title={t.tools.deleteSelected}
             disabled={selectedObjectIds.length === 0}
             onClick={() => {
+              pushHistory();
               setObjects((prev) =>
                 prev.filter((o) => !selectedObjectIds.includes(o.id))
               );
@@ -461,16 +735,19 @@ export default function StudioPage() {
           digitizedDesign={digitizedDesign}
           previewImageUrl={previewImageUrl}
           onSelectObjects={setSelectedObjectIds}
+          onInteractionStart={pushHistory}
           onUpdateObject={(updated) =>
             setObjects((prev) =>
               prev.map((o) => (o.id === updated.id ? updated : o))
             )
           }
           onAddObject={(newObj) => {
+            pushHistory();
             setObjects((prev) => [...prev, newObj]);
             setSelectedObjectIds([newObj.id]);
           }}
           onDeleteSelected={() => {
+            pushHistory();
             setObjects((prev) =>
               prev.filter((o) => !selectedObjectIds.includes(o.id))
             );

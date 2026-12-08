@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
 import sharp from "sharp";
+import CFB from "cfb";
+import {
+  inspectEmbBuffer,
+  stitchCommandsToStudioData,
+} from "@/lib/server/emb/ole2Inspector";
 import {
   booleanOp,
   createRectPolygon,
@@ -147,5 +152,52 @@ describe("Raster Tracer", () => {
     expect(result.objects.length).toBeGreaterThanOrEqual(2);
     expect(result.widthMm).toBe(90);
     expect(result.previewDataUrl.startsWith("data:image/png;base64,")).toBe(true);
+  });
+});
+
+describe("Wilcom .EMB OLE2 Inspector & Stitch Converter", () => {
+  it("inspects OLE2 container streams and decodes DESIGN_ICON", async () => {
+    const iconPng = await sharp({
+      create: {
+        width: 32,
+        height: 32,
+        channels: 4,
+        background: { r: 37, g: 99, b: 235, alpha: 1 },
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const container = CFB.utils.cfb_new();
+    CFB.utils.cfb_add(container, "/Contents", Buffer.from([1, 2, 3, 4]));
+    CFB.utils.cfb_add(container, "/DESIGN_ICON", iconPng);
+    const oleBuf = Buffer.from(CFB.write(container, { type: "buffer" }));
+
+    const inspection = await inspectEmbBuffer(oleBuf);
+    expect(inspection.isValidOle2).toBe(true);
+    expect(inspection.hasContents).toBe(true);
+    expect(inspection.hasDesignIcon).toBe(true);
+    expect(inspection.previewDataUrl?.startsWith("data:image/png;base64,")).toBe(true);
+  });
+
+  it("converts decoded stitch commands into studio layers and objects", () => {
+    const studio = stitchCommandsToStudioData(
+      [
+        { x: 0, y: 0, type: "jump" },
+        { x: 0, y: 0, type: "stitch" },
+        { x: 10, y: 0, type: "stitch" },
+        { x: 10, y: 10, type: "stitch" },
+        { x: 0, y: 0, type: "color_change" },
+        { x: 5, y: 5, type: "stitch" },
+        { x: 15, y: 5, type: "stitch" },
+        { x: 15, y: 5, type: "end" },
+      ],
+      "EMB Sample"
+    );
+
+    expect(studio.layers).toHaveLength(2);
+    expect(studio.objects).toHaveLength(2);
+    expect(studio.digitizedDesign.totalStitches).toBe(5);
+    expect(studio.digitizedDesign.colorChanges).toBe(1);
   });
 });
