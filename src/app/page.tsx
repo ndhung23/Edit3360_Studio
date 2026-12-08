@@ -14,8 +14,10 @@ import {
   Globe,
   Undo2,
   Redo2,
+  Bot,
 } from "lucide-react";
 import { TRANSLATIONS, type Locale } from "@/lib/i18n";
+import AiStudioModal, { type AiProvider, type AiTaskMode } from "@/components/AiStudioModal";
 import type {
   ClipperBooleanOp,
   DigitizedDesign,
@@ -70,6 +72,8 @@ export default function StudioPage() {
   const [digitizedDesign, setDigitizedDesign] = useState<DigitizedDesign | null>(null);
   const [isTracing, setIsTracing] = useState(false);
   const [isDigitizing, setIsDigitizing] = useState(false);
+  const [isAiOpen, setIsAiOpen] = useState(false);
+  const [isAiRunning, setIsAiRunning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // Undo / Redo history & Clipboard
@@ -416,6 +420,85 @@ export default function StudioPage() {
     }
   };
 
+  const handleRunAi = async (
+    provider: AiProvider,
+    apiKey: string,
+    mode: AiTaskMode
+  ) => {
+    setIsAiRunning(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch("/api/ai/process", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider,
+          apiKey,
+          mode,
+          layers,
+          imageDataUrl: previewImageUrl,
+          locale,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI processing failed");
+
+      if (mode === "optimize_layers") {
+        if (typeof data.recommendedFullnessMm === "number") {
+          setConfig((prev) => ({
+            ...prev,
+            fullnessMm: data.recommendedFullnessMm,
+          }));
+        }
+        if (Array.isArray(data.layerRecommendations)) {
+          const recMap = new Map<string, Record<string, unknown>>(
+            data.layerRecommendations.map((r: { layerId: string }) => [r.layerId, r])
+          );
+          setLayers((prev) =>
+            prev.map((l) => {
+              const rec = recMap.get(l.id);
+              if (!rec) return l;
+              return {
+                ...l,
+                name: typeof rec.name === "string" ? rec.name : l.name,
+                stitchConfig: {
+                  ...l.stitchConfig,
+                  style: (rec.style as Layer["stitchConfig"]["style"]) ?? l.stitchConfig.style,
+                  angleDeg: typeof rec.angleDeg === "number" ? rec.angleDeg : l.stitchConfig.angleDeg,
+                  densityMm: typeof rec.densityMm === "number" ? rec.densityMm : l.stitchConfig.densityMm,
+                  underlay: typeof rec.underlay === "boolean" ? rec.underlay : l.stitchConfig.underlay,
+                },
+              };
+            })
+          );
+        }
+        setStatusMessage(`AI (${provider}): ${data.summary || "Optimized layers!"}`);
+        setIsAiOpen(false);
+      } else if (mode === "trace_svg" && typeof data.svg === "string") {
+        const { layers: newLayers, objects: newObjs } = importSvgString(
+          data.svg,
+          config.targetWidthMm
+        );
+        if (newLayers.length > 0) {
+          setLayers(newLayers);
+          setObjects(newObjs);
+          setActiveLayerId(newLayers[0].id);
+          setSelectedObjectIds([]);
+          setDigitizedDesign(null);
+          setViewMode("vector");
+        }
+        setStatusMessage(
+          `AI SVG (${provider}): ${newObjs.length} objects • ${data.summary || ""}`
+        );
+        setIsAiOpen(false);
+      }
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "AI error");
+    } finally {
+      setIsAiRunning(false);
+    }
+  };
+
   const handleExport = async (format: "dst" | "pes" | "emb") => {
     if (!digitizedDesign) {
       setStatusMessage(t.digitizeFirstWarning);
@@ -599,8 +682,16 @@ export default function StudioPage() {
           ))}
         </div>
 
-        {/* Language Switcher & Export Controls */}
+        {/* Language Switcher, AI Studio & Export Controls */}
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsAiOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>{t.ai.buttonLabel}</span>
+          </button>
+
           <button
             onClick={() => setLocale((l) => (l === "vi" ? "en" : "vi"))}
             title="Switch Language (VI / EN)"
@@ -809,6 +900,15 @@ export default function StudioPage() {
           }}
         />
       </div>
+      <AiStudioModal
+        open={isAiOpen}
+        locale={locale}
+        hasImage={Boolean(previewImageUrl)}
+        hasLayers={layers.length > 0}
+        isRunning={isAiRunning}
+        onClose={() => setIsAiOpen(false)}
+        onRunAi={handleRunAi}
+      />
     </div>
   );
 }

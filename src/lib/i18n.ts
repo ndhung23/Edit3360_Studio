@@ -103,6 +103,19 @@ export const TRANSLATIONS = {
       extractHole: "Tách thành hình",
       deleteHole: "Xóa lỗ",
     },
+    ai: {
+      buttonLabel: "AI Studio",
+      title: "Xử lý bằng AI (Gemini / ChatGPT)",
+      subtitle: "Tự động tối ưu thông số thêu hoặc vẽ lại SVG sạch",
+      providerLabel: "Chọn nhà cung cấp AI",
+      keyHint: "Key được lưu cục bộ trên trình duyệt (localStorage) hoặc dùng từ .env.",
+      saveKey: "Lưu Key",
+      savedBadge: "Đã lưu Key",
+      clearKey: "Xóa",
+      optimizeBtn: "AI Tối ưu góc thêu & mật độ các Layer",
+      traceSvgBtn: "AI Vẽ lại ảnh gốc thành Vector SVG sạch",
+      running: "AI đang phân tích...",
+    },
     status: {
       importedSvg: (objs: number, layers: number) =>
         `Đã nhập SVG: ${objs} đối tượng, ${layers} layers`,
@@ -213,6 +226,19 @@ export const TRANSLATIONS = {
       noHoles: "No holes",
       extractHole: "Extract",
       deleteHole: "Delete Hole",
+    },
+    ai: {
+      buttonLabel: "AI Studio",
+      title: "AI Processing (Gemini / ChatGPT)",
+      subtitle: "Auto-optimize stitch parameters or reconstruct clean SVG",
+      providerLabel: "Select AI Provider",
+      keyHint: "Keys are saved locally in browser localStorage or read from .env.",
+      saveKey: "Save Key",
+      savedBadge: "Key Saved",
+      clearKey: "Clear",
+      optimizeBtn: "AI Optimize Layer Angles & Stitch Settings",
+      traceSvgBtn: "AI Reconstruct Image to Clean Vector SVG",
+      running: "AI is analyzing...",
     },
     status: {
       importedSvg: (objs: number, layers: number) =>

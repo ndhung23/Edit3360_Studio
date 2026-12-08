@@ -5,6 +5,7 @@ import {
   inspectEmbBuffer,
   stitchCommandsToStudioData,
 } from "@/lib/server/emb/ole2Inspector";
+import { extractJsonFromAiText } from "@/lib/server/aiService";
 import {
   booleanOp,
   createRectPolygon,
@@ -216,5 +217,20 @@ describe("Wilcom .EMB OLE2 Inspector & Stitch Converter", () => {
     expect(studio.objects).toHaveLength(2);
     expect(studio.digitizedDesign.totalStitches).toBe(5);
     expect(studio.digitizedDesign.colorChanges).toBe(1);
+  });
+});
+
+describe("AI Service Helpers", () => {
+  it("parses fenced JSON responses from Gemini/OpenAI cleanly", () => {
+    const raw = '```json\n{"summary":"OK","recommendedFullnessMm":1.0,"layerRecommendations":[{"layerId":"l1","style":"satin","angleDeg":90}]}\n```';
+    const parsed = extractJsonFromAiText<{
+      summary: string;
+      recommendedFullnessMm: number;
+      layerRecommendations: { layerId: string; style: string; angleDeg: number }[];
+    }>(raw);
+
+    expect(parsed.summary).toBe("OK");
+    expect(parsed.recommendedFullnessMm).toBe(1.0);
+    expect(parsed.layerRecommendations[0].style).toBe("satin");
   });
 });
