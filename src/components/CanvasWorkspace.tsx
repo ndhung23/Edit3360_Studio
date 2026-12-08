@@ -380,8 +380,8 @@ export default function CanvasWorkspace({
           ctx.globalAlpha = 0.85;
           ctx.fill("evenodd");
           ctx.globalAlpha = 1;
-          ctx.strokeStyle = isSelected ? "#2563eb" : "#0f172a33";
-          ctx.lineWidth = isSelected ? 2 : 1;
+          ctx.strokeStyle = isSelected ? "#2563eb" : "#64748b88";
+          ctx.lineWidth = isSelected ? 2 : 0.9;
           ctx.stroke();
         }
 

@@ -153,6 +153,23 @@ describe("Raster Tracer", () => {
     expect(result.widthMm).toBe(90);
     expect(result.previewDataUrl.startsWith("data:image/png;base64,")).toBe(true);
   });
+
+  it("preserves white foreground shapes on a transparent PNG", async () => {
+    const svgMock = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+      <rect x="20" y="20" width="80" height="30" fill="#ffffff"/>
+      <circle cx="60" cy="85" r="20" fill="#ca5f18"/>
+    </svg>`;
+    const pngBuf = await sharp(Buffer.from(svgMock)).png().toBuffer();
+
+    const result = await traceRasterToVectors(pngBuf, {
+      targetWidthMm: 90,
+      maxColors: 2,
+      ignoreWhiteBg: true,
+    });
+
+    expect(result.layers.length).toBe(2);
+    expect(result.layers.some((l) => l.threadColor.hex === "#ffffff")).toBe(true);
+  });
 });
 
 describe("Wilcom .EMB OLE2 Inspector & Stitch Converter", () => {

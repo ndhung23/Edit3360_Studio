@@ -222,7 +222,7 @@ export async function traceRasterToVectors(
 
   // Resize for fast, clean vectorization
   const resized = sharp(imageBuffer)
-    .resize({ width: 360, height: 360, fit: "inside", withoutEnlargement: true })
+    .resize({ width: 500, height: 500, fit: "inside", withoutEnlargement: true })
     .ensureAlpha();
 
   const { data, info } = await resized.raw().toBuffer({ resolveWithObject: true });
@@ -239,6 +239,23 @@ export async function traceRasterToVectors(
     .toBuffer();
   const previewDataUrl = `data:image/png;base64,${pngBuf.toString("base64")}`;
 
+  // Detect whether image uses alpha transparency (so white pixels are foreground, not background)
+  let transparentCount = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (data[i * 4 + 3] < 128) transparentCount++;
+  }
+  const hasAlphaBg = transparentCount > w * h * 0.02;
+
+  // Check if opaque image has white corners
+  const cornerIdx = [0, w - 1, (h - 1) * w, h * w - 1];
+  const cornersAreWhite = cornerIdx.every((idx) => {
+    const r = data[idx * 4];
+    const g = data[idx * 4 + 1];
+    const b = data[idx * 4 + 2];
+    return r > 240 && g > 240 && b > 240;
+  });
+  const shouldIgnoreWhite = ignoreWhiteBg && !hasAlphaBg && cornersAreWhite;
+
   // Collect foreground pixels
   const fgPixels: RGB[] = [];
   const fgIndices: number[] = [];
@@ -249,7 +266,7 @@ export async function traceRasterToVectors(
     const b = data[i * 4 + 2];
     const a = data[i * 4 + 3];
     if (a < 128) continue;
-    if (ignoreWhiteBg && r > 242 && g > 242 && b > 242) continue;
+    if (shouldIgnoreWhite && r > 242 && g > 242 && b > 242) continue;
     fgPixels.push({ r, g, b });
     fgIndices.push(i);
   }
