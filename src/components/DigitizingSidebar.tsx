@@ -22,6 +22,7 @@ interface DigitizingSidebarProps {
   onDigitize: () => void;
   onClipperBoolean: (op: ClipperBooleanOp) => void;
   onClipperOffset: (deltaMm: number) => void;
+  onAutoSplitBlocks: () => void;
 }
 
 const SIZE_PRESETS = [
@@ -67,6 +68,7 @@ export default function DigitizingSidebar({
   onDigitize,
   onClipperBoolean,
   onClipperOffset,
+  onAutoSplitBlocks,
 }: DigitizingSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const t = TRANSLATIONS[locale].sidebar;
@@ -310,7 +312,7 @@ export default function DigitizingSidebar({
               {t.xor}
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5 mb-2">
             <button
               disabled={selectedCount < 1}
               onClick={() => onClipperOffset(0.5)}
@@ -326,6 +328,13 @@ export default function DigitizingSidebar({
               {t.offsetMinus}
             </button>
           </div>
+          <button
+            disabled={selectedCount < 1}
+            onClick={onAutoSplitBlocks}
+            className="w-full text-xs py-1.5 px-2 rounded-lg border border-blue-200 bg-blue-50/60 hover:bg-blue-100/70 disabled:opacity-40 font-semibold text-blue-800"
+          >
+            {t.autoSplitBlocks}
+          </button>
           <p className="text-[10px] text-slate-400 mt-1.5 flex items-center gap-1">
             <LayersIcon className="w-3 h-3" /> {t.multiSelectHint}
           </p>

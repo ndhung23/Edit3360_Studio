@@ -234,3 +234,103 @@ export function createEllipsePolygon(
   }
   return { outer, holes: [] };
 }
+
+/**
+ * Automatically decomposes a complex polygon (e.g. serif letters H, I, E, T)
+ * at its reflex (concave) corners into clean rectangular/stroke sub-blocks
+ * using Clipper2 Intersect partitioning.
+ */
+export function autoSplitComplexPolygon(
+  shape: PolygonShape,
+  minBlockAreaMm2 = 0.8
+): PolygonShape[] {
+  const pts = shape.outer;
+  const n = pts.length;
+  if (n < 6) return [shape];
+
+  // Ensure CCW/positive orientation in Clipper2 so reflex turns are consistent
+  let outerPath = toPath64(pts);
+  const isPos = Clipper.area(outerPath) >= 0;
+  if (!isPos) {
+    outerPath = Clipper.reversePath(outerPath);
+  }
+  const ordered = fromPath64(outerPath);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of ordered) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  // Detect reflex (concave) vertices with significant edge lengths (> 0.8mm)
+  const rawCutXs: number[] = [];
+  const rawCutYs: number[] = [];
+
+  for (let i = 0; i < ordered.length; i++) {
+    const prev = ordered[(i - 1 + ordered.length) % ordered.length];
+    const curr = ordered[i];
+    const next = ordered[(i + 1) % ordered.length];
+
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 0.8 || l2 < 0.8) continue;
+
+    // In positive-area polygon, cross < 0 indicates a reflex (inward) corner
+    const cross = (v1x * v2y - v1y * v2x) / (l1 * l2);
+    if (cross < -0.35) {
+      rawCutXs.push(curr.x);
+      rawCutYs.push(curr.y);
+    }
+  }
+
+  const clusterCoords = (vals: number[], minEdge: number, maxEdge: number): number[] => {
+    const sorted = [...vals]
+      .filter((v) => v > minEdge + 0.8 && v < maxEdge - 0.8)
+      .sort((a, b) => a - b);
+    const clustered: number[] = [];
+    for (const v of sorted) {
+      if (clustered.length === 0 || v - clustered[clustered.length - 1] > 0.8) {
+        clustered.push(v);
+      }
+    }
+    return clustered.slice(0, 6); // cap grid complexity
+  };
+
+  const cutXs = [minX - 1, ...clusterCoords(rawCutXs, minX, maxX), maxX + 1];
+  const cutYs = [minY - 1, ...clusterCoords(rawCutYs, minY, maxY), maxY + 1];
+
+  if (cutXs.length <= 2 && cutYs.length <= 2) {
+    return [shape];
+  }
+
+  const subjectPaths = shapeToPaths64(shape);
+  const blocks: PolygonShape[] = [];
+
+  for (let xi = 0; xi < cutXs.length - 1; xi++) {
+    for (let yi = 0; yi < cutYs.length - 1; yi++) {
+      const cell = createRectPolygon(
+        cutXs[xi],
+        cutYs[yi],
+        cutXs[xi + 1] - cutXs[xi],
+        cutYs[yi + 1] - cutYs[yi]
+      );
+      const cellPaths = shapeToPaths64(cell);
+      const piecePaths = Clipper.Intersect(subjectPaths, cellPaths, FillRule.NonZero);
+      const pieces = paths64ToShapes(piecePaths).filter(
+        (s) => polygonAreaMm2(s.outer) >= minBlockAreaMm2
+      );
+      blocks.push(...pieces);
+    }
+  }
+
+  return blocks.length > 0 ? blocks : [shape];
+}

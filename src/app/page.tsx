@@ -38,7 +38,11 @@ import type {
   VectorObject,
   ViewMode,
 } from "@/types/embroidery";
-import { booleanOp, inflateShape } from "@/lib/clipperService";
+import {
+  autoSplitComplexPolygon,
+  booleanOp,
+  inflateShape,
+} from "@/lib/clipperService";
 import { importSvgString } from "@/lib/client/svgImporter";
 import CanvasWorkspace from "@/components/CanvasWorkspace";
 import DigitizingSidebar from "@/components/DigitizingSidebar";
@@ -604,6 +608,32 @@ export default function StudioPage() {
     setSelectedObjectIds(nextSelected);
   };
 
+  const handleAutoSplitBlocks = () => {
+    const nextObjects: VectorObject[] = [];
+    const nextSelected: string[] = [];
+
+    for (const obj of objects) {
+      if (!selectedObjectIds.includes(obj.id) || obj.type !== "polygon") {
+        nextObjects.push(obj);
+        continue;
+      }
+      const blocks = autoSplitComplexPolygon(obj.geometry);
+      blocks.forEach((geom, idx) => {
+        const newId = idx === 0 ? obj.id : `obj-split-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+        nextObjects.push({
+          ...obj,
+          id: newId,
+          name: `${obj.name} #${idx + 1}`,
+          geometry: geom,
+        });
+        nextSelected.push(newId);
+      });
+    }
+
+    setObjects(nextObjects);
+    setSelectedObjectIds(nextSelected);
+  };
+
   const handleAddLayer = () => {
     pushHistory();
     const idx = layers.length + 1;
@@ -799,6 +829,7 @@ export default function StudioPage() {
           onDigitize={handleDigitize}
           onClipperBoolean={handleClipperBoolean}
           onClipperOffset={handleClipperOffset}
+          onAutoSplitBlocks={handleAutoSplitBlocks}
         />
 
         {/* Vertical Drawing Tool Rail */}

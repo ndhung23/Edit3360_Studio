@@ -10,7 +10,17 @@ import type {
   StitchStyle,
   VectorObject,
 } from "@/types/embroidery";
-import { inflateShape, isPointInShape, polygonAreaMm2 } from "@/lib/clipperService";
+import {
+  autoSplitComplexPolygon,
+  inflateShape,
+  isPointInShape,
+  polygonAreaMm2,
+} from "@/lib/clipperService";
+
+// Embroidery machine physical & optimal stitch length limits (mm)
+export const OPTIMAL_MAX_STITCH_MM = 12.7;
+export const HARD_MAX_STITCH_MM = 20.0;
+const AUTO_SPLIT_SATIN_LEN_MM = 6.5;
 
 function dist(a: Point2D, b: Point2D): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
@@ -487,7 +497,7 @@ function generateSatinFill(
 
       if (dPos === null || dNeg === null) continue;
       const totalW = dPos + dNeg;
-      if (totalW < 0.25 || totalW > 12.0) continue;
+      if (totalW < 0.25 || totalW > 40.0) continue;
 
       let pA = { x: pt.x + normal.x * dPos, y: pt.y + normal.y * dPos };
       let pB = { x: pt.x - normal.x * dNeg, y: pt.y - normal.y * dNeg };
@@ -518,14 +528,19 @@ function generateSatinFill(
       }
       stitches.push({ ...first, type: "stitch" });
 
-      // Split wide satin stitches (> 7.5mm) with staggered midpoint to prevent snagging
-      if (totalW > 7.5) {
-        const tSplit = sIdx % 2 === 0 ? 0.45 : 0.55;
-        stitches.push({
-          x: first.x + (second.x - first.x) * tSplit,
-          y: first.y + (second.y - first.y) * tSplit,
-          type: "stitch",
-        });
+      // Multi-split wide satin stitches so no single stitch exceeds machine limit (<= 6.5mm split, well under 12.7mm)
+      const splitLimit = Math.min(AUTO_SPLIT_SATIN_LEN_MM, OPTIMAL_MAX_STITCH_MM);
+      if (totalW > splitLimit) {
+        const segs = Math.ceil(totalW / splitLimit);
+        const phaseShift = ((sIdx % 3) - 1) * 0.06;
+        for (let k = 1; k < segs; k++) {
+          const t = Math.max(0.1, Math.min(0.9, k / segs + phaseShift));
+          stitches.push({
+            x: first.x + (second.x - first.x) * t,
+            y: first.y + (second.y - first.y) * t,
+            type: "stitch",
+          });
+        }
       }
 
       stitches.push({ ...second, type: "stitch" });
@@ -586,7 +601,17 @@ export function digitizeDesign(
       const pullDelta = (cfg.pullCompMm || 0) * 0.25;
       const compensatedShapes = inflateShape(obj.geometry, pullDelta);
 
-      for (const shape of compensatedShapes) {
+      // In auto/satin mode, decompose complex T-junction/serif polygons into clean blocks
+      const workShapes: PolygonShape[] = [];
+      for (const cs of compensatedShapes) {
+        if (cfg.style === "auto" || cfg.style === "satin") {
+          workShapes.push(...autoSplitComplexPolygon(cs));
+        } else {
+          workShapes.push(cs);
+        }
+      }
+
+      for (const shape of workShapes) {
         const effectiveStyle = resolveAutoStyle(shape, cfg.style);
 
         if (effectiveStyle === "running") {

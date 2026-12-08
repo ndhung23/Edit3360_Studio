@@ -7,12 +7,13 @@ import {
 } from "@/lib/server/emb/ole2Inspector";
 import { extractJsonFromAiText } from "@/lib/server/aiService";
 import {
+  autoSplitComplexPolygon,
   booleanOp,
   createRectPolygon,
   inflateShape,
   polygonAreaMm2,
 } from "@/lib/clipperService";
-import { digitizeDesign } from "@/lib/server/digitizer";
+import { digitizeDesign, OPTIMAL_MAX_STITCH_MM } from "@/lib/server/digitizer";
 import {
   decodeDstBuffer,
   exportDstBuffer,
@@ -232,5 +233,67 @@ describe("AI Service Helpers", () => {
     expect(parsed.summary).toBe("OK");
     expect(parsed.recommendedFullnessMm).toBe(1.0);
     expect(parsed.layerRecommendations[0].style).toBe("satin");
+  });
+});
+
+describe("Embroidery Standards: Auto-Split Serif Blocks & <= 12.7mm Stitch Limit", () => {
+  it("splits an I-serif polygon into clean sub-blocks", () => {
+    // Construct an 'I' shape with top & bottom serifs (20mm wide serifs, 6mm stem)
+    const iSerif = {
+      outer: [
+        { x: -10, y: -15 }, { x: 10, y: -15 }, { x: 10, y: -10 }, { x: 3, y: -10 },
+        { x: 3, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 15 }, { x: -10, y: 15 },
+        { x: -10, y: 10 }, { x: -3, y: 10 }, { x: -3, y: -10 }, { x: -10, y: -10 },
+      ],
+      holes: [],
+    };
+    const blocks = autoSplitComplexPolygon(iSerif);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("splits wide Satin stitches so every stitch stays within 12.7mm", () => {
+    const wideBarLayer: Layer = {
+      id: "l-wide",
+      name: "Wide Bar",
+      visible: true,
+      locked: false,
+      order: 0,
+      threadColor: { hex: "#1e1b4b", name: "Navy" },
+      stitchConfig: {
+        style: "satin",
+        angleDeg: 0,
+        densityMm: 0.4,
+        stitchLengthMm: 4.0,
+        pullCompMm: 0,
+        underlay: false,
+      },
+    };
+    const wideBar: VectorObject = {
+      id: "o-wide",
+      name: "16mm Wide Bar",
+      layerId: "l-wide",
+      type: "polygon",
+      geometry: createRectPolygon(-8, -15, 16, 30),
+      fillColor: "#1e1b4b",
+    };
+
+    const design = digitizeDesign(
+      [wideBarLayer],
+      [wideBar],
+      { targetWidthMm: 90, defaultStyle: "satin", fullnessMm: 0 },
+      "Wide Satin Test"
+    );
+
+    const stitches = design.layers[0].stitches;
+    expect(stitches.length).toBeGreaterThan(20);
+    for (let i = 1; i < stitches.length; i++) {
+      if (stitches[i].type === "stitch" && stitches[i - 1].type === "stitch") {
+        const segLen = Math.hypot(
+          stitches[i].x - stitches[i - 1].x,
+          stitches[i].y - stitches[i - 1].y
+        );
+        expect(segLen).toBeLessThanOrEqual(OPTIMAL_MAX_STITCH_MM);
+      }
+    }
   });
 });
