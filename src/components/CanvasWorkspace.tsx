@@ -422,6 +422,49 @@ export default function CanvasWorkspace({
           ctx.strokeStyle = isSelected ? "#2563eb" : "#64748b88";
           ctx.lineWidth = isSelected ? 2 : 0.9;
           ctx.stroke();
+
+          // Draw per-region stitch direction arrow when selected
+          if (isSelected && outer.length >= 3) {
+            let cx = 0;
+            let cy = 0;
+            for (const p of outer) {
+              cx += p.x;
+              cy += p.y;
+            }
+            cx = (cx / outer.length) * pxPerMm;
+            cy = (cy / outer.length) * pxPerMm;
+            const angleDeg =
+              obj.stitchOverride?.angleDeg ?? layer?.stitchConfig.angleDeg ?? 45;
+            const rad = (angleDeg * Math.PI) / 180;
+            const len = 18;
+            const dx = Math.cos(rad) * len;
+            const dy = Math.sin(rad) * len;
+
+            ctx.save();
+            ctx.strokeStyle = "#ef4444";
+            ctx.fillStyle = "#ef4444";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(cx - dx, cy - dy);
+            ctx.lineTo(cx + dx, cy + dy);
+            ctx.stroke();
+
+            // Arrowhead
+            const head = 6;
+            ctx.beginPath();
+            ctx.moveTo(cx + dx, cy + dy);
+            ctx.lineTo(
+              cx + dx - head * Math.cos(rad - 0.5),
+              cy + dy - head * Math.sin(rad - 0.5)
+            );
+            ctx.lineTo(
+              cx + dx - head * Math.cos(rad + 0.5),
+              cy + dy - head * Math.sin(rad + 0.5)
+            );
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          }
         }
 
         // Draw Node Handles in node_edit mode

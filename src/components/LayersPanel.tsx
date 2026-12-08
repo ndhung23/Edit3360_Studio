@@ -19,12 +19,15 @@ interface LayersPanelProps {
   locale: Locale;
   layers: Layer[];
   objects: VectorObject[];
+  selectedObjectIds: string[];
   activeLayerId: string;
   onSelectLayer: (layerId: string) => void;
   onAddLayer: () => void;
   onUpdateLayer: (layer: Layer) => void;
   onMoveLayer: (layerId: string, dir: -1 | 1) => void;
   onDeleteLayer: (layerId: string) => void;
+  onUpdateObject: (obj: VectorObject) => void;
+  onExtractHole: (objectId: string, holeIndex: number) => void;
 }
 
 const PRESET_THREAD_COLORS = [
@@ -44,15 +47,22 @@ export default function LayersPanel({
   locale,
   layers,
   objects,
+  selectedObjectIds,
   activeLayerId,
   onSelectLayer,
   onAddLayer,
   onUpdateLayer,
   onMoveLayer,
   onDeleteLayer,
+  onUpdateObject,
+  onExtractHole,
 }: LayersPanelProps) {
   const sortedLayers = [...layers].sort((a, b) => a.order - b.order);
   const activeLayer = layers.find((l) => l.id === activeLayerId);
+  const selectedObj =
+    selectedObjectIds.length === 1
+      ? objects.find((o) => o.id === selectedObjectIds[0])
+      : undefined;
   const t = TRANSLATIONS[locale].layers;
 
   return (
@@ -205,6 +215,143 @@ export default function LayersPanel({
           );
         })}
       </div>
+
+      {/* Selected Object & Holes Inspector */}
+      {selectedObj && (
+        <div className="p-3.5 border-t border-slate-200 bg-blue-50/40 space-y-2.5 text-xs">
+          <div className="font-semibold text-blue-900 flex items-center justify-between">
+            <span className="truncate">{t.objectInspector}</span>
+            <span className="text-[10px] font-mono text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">
+              {selectedObj.name}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
+                {t.stitchType}
+              </label>
+              <select
+                value={selectedObj.stitchOverride?.style ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value as StitchStyle | "";
+                  const nextOverride = { ...(selectedObj.stitchOverride ?? {}) };
+                  if (val === "") delete nextOverride.style;
+                  else nextOverride.style = val;
+                  onUpdateObject({ ...selectedObj, stitchOverride: nextOverride });
+                }}
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              >
+                <option value="">{t.inheritLayer}</option>
+                <option value="auto">{t.styleAuto}</option>
+                <option value="tatami">{t.styleTatami}</option>
+                <option value="satin">{t.styleSatin}</option>
+                <option value="running">{t.styleRunning}</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
+                {t.angle}
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={180}
+                value={
+                  selectedObj.stitchOverride?.angleDeg ??
+                  activeLayer?.stitchConfig.angleDeg ??
+                  45
+                }
+                onChange={(e) =>
+                  onUpdateObject({
+                    ...selectedObj,
+                    stitchOverride: {
+                      ...(selectedObj.stitchOverride ?? {}),
+                      angleDeg: Number(e.target.value) || 0,
+                    },
+                  })
+                }
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              />
+            </div>
+          </div>
+
+          <input
+            type="range"
+            min={0}
+            max={180}
+            value={
+              selectedObj.stitchOverride?.angleDeg ??
+              activeLayer?.stitchConfig.angleDeg ??
+              45
+            }
+            onChange={(e) =>
+              onUpdateObject({
+                ...selectedObj,
+                stitchOverride: {
+                  ...(selectedObj.stitchOverride ?? {}),
+                  angleDeg: Number(e.target.value) || 0,
+                },
+              })
+            }
+            className="w-full accent-blue-600"
+          />
+
+          {/* Holes Management */}
+          {selectedObj.type === "polygon" && (
+            <div className="pt-1.5 border-t border-blue-100">
+              <div className="text-[11px] font-medium text-slate-700 mb-1 flex justify-between">
+                <span>
+                  {t.holesCount}: {selectedObj.geometry.holes.length}
+                </span>
+                {selectedObj.geometry.holes.length === 0 && (
+                  <span className="text-slate-400">{t.noHoles}</span>
+                )}
+              </div>
+              {selectedObj.geometry.holes.length > 0 && (
+                <div className="space-y-1 max-h-24 overflow-y-auto">
+                  {selectedObj.geometry.holes.map((hole, hIdx) => (
+                    <div
+                      key={hIdx}
+                      className="flex items-center justify-between bg-white border border-slate-200 rounded px-2 py-1 text-[11px]"
+                    >
+                      <span className="text-slate-700">
+                        Hole #{hIdx + 1} ({hole.length} pts)
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => onExtractHole(selectedObj.id, hIdx)}
+                          className="text-blue-600 hover:underline font-medium"
+                        >
+                          {t.extractHole}
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          onClick={() => {
+                            const nextHoles = selectedObj.geometry.holes.filter(
+                              (_, i) => i !== hIdx
+                            );
+                            onUpdateObject({
+                              ...selectedObj,
+                              geometry: {
+                                ...selectedObj.geometry,
+                                holes: nextHoles,
+                              },
+                            });
+                          }}
+                          className="text-red-600 hover:underline font-medium"
+                        >
+                          {t.deleteHole}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active Layer Stitch Inspector */}
       {activeLayer && (

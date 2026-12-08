@@ -10,7 +10,7 @@ import type {
   StitchStyle,
   VectorObject,
 } from "@/types/embroidery";
-import { inflateShape, polygonAreaMm2 } from "@/lib/clipperService";
+import { inflateShape, isPointInShape, polygonAreaMm2 } from "@/lib/clipperService";
 
 function dist(a: Point2D, b: Point2D): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
@@ -150,10 +150,17 @@ function generateTatamiFill(
       if (!lastEnd) {
         rawStitches.push({ ...startPt, type: "jump" });
         rawStitches.push({ ...startPt, type: "stitch" });
-      } else if (dist(lastEnd, startPt) > 2.5) {
-        rawStitches.push({ ...startPt, type: "jump" });
-        rawStitches.push({ ...startPt, type: "stitch" });
       } else {
+        const midPt = {
+          x: (lastEnd.x + startPt.x) * 0.5,
+          y: (lastEnd.y + startPt.y) * 0.5,
+        };
+        const crossesHoleOrOutside =
+          dist(lastEnd, startPt) > 2.0 || !isPointInShape(midPt, rotated);
+        if (crossesHoleOrOutside) {
+          rawStitches.push({ ...lastEnd, type: "trim" });
+          rawStitches.push({ ...startPt, type: "jump" });
+        }
         rawStitches.push({ ...startPt, type: "stitch" });
       }
 

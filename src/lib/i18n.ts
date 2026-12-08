@@ -96,6 +96,12 @@ export const TRANSLATIONS = {
       angle: "Góc thêu (°)",
       density: "Mật độ (mm)",
       underlay: "Lớp lót (Underlay)",
+      objectInspector: "Vùng đang chọn (Hướng chỉ & Lỗ)",
+      inheritLayer: "Theo Layer",
+      holesCount: "Lỗ (Holes)",
+      noHoles: "Không có lỗ",
+      extractHole: "Tách thành hình",
+      deleteHole: "Xóa lỗ",
     },
     status: {
       importedSvg: (objs: number, layers: number) =>
@@ -201,6 +207,12 @@ export const TRANSLATIONS = {
       angle: "Angle (°)",
       density: "Density (mm)",
       underlay: "Underlay",
+      objectInspector: "Selected Region (Stitch & Holes)",
+      inheritLayer: "Inherit Layer",
+      holesCount: "Holes",
+      noHoles: "No holes",
+      extractHole: "Extract",
+      deleteHole: "Delete Hole",
     },
     status: {
       importedSvg: (objs: number, layers: number) =>

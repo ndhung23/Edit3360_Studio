@@ -760,6 +760,7 @@ export default function StudioPage() {
           locale={locale}
           layers={layers}
           objects={objects}
+          selectedObjectIds={selectedObjectIds}
           activeLayerId={activeLayerId}
           onSelectLayer={setActiveLayerId}
           onAddLayer={handleAddLayer}
@@ -777,6 +778,35 @@ export default function StudioPage() {
           }}
           onMoveLayer={handleMoveLayer}
           onDeleteLayer={handleDeleteLayer}
+          onUpdateObject={(updated) =>
+            setObjects((prev) =>
+              prev.map((o) => (o.id === updated.id ? updated : o))
+            )
+          }
+          onExtractHole={(objectId, holeIndex) => {
+            const target = objects.find((o) => o.id === objectId);
+            if (!target) return;
+            const holePts = target.geometry.holes[holeIndex];
+            if (!holePts || holePts.length < 3) return;
+            const nextHoles = target.geometry.holes.filter((_, i) => i !== holeIndex);
+            const extracted: VectorObject = {
+              id: `obj-hole-${Date.now()}`,
+              name: `${target.name} Hole ${holeIndex + 1}`,
+              layerId: target.layerId,
+              type: "polygon",
+              geometry: { outer: [...holePts].reverse(), holes: [] },
+              fillColor: target.fillColor,
+            };
+            setObjects((prev) => [
+              ...prev.map((o) =>
+                o.id === objectId
+                  ? { ...o, geometry: { ...o.geometry, holes: nextHoles } }
+                  : o
+              ),
+              extracted,
+            ]);
+            setSelectedObjectIds([extracted.id]);
+          }}
         />
       </div>
     </div>

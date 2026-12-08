@@ -293,9 +293,15 @@ export async function traceRasterToVectors(
   const simplifyEpsilonMm = options.simplifyEpsilonMm ?? 0.04;
   const minAreaMm2 = options.minAreaMm2 ?? 0.12;
 
-  // Resize for crisp vectorization of text & serifs
+  // Resize with Mitchell kernel (no Lanczos ringing) for crisp text & serifs
   const resized = sharp(imageBuffer)
-    .resize({ width: 900, height: 900, fit: "inside", withoutEnlargement: true })
+    .resize({
+      width: 900,
+      height: 900,
+      fit: "inside",
+      withoutEnlargement: true,
+      kernel: sharp.kernel.mitchell,
+    })
     .ensureAlpha();
 
   const { data, info } = await resized.raw().toBuffer({ resolveWithObject: true });
@@ -378,12 +384,11 @@ export async function traceRasterToVectors(
     const rawLoops = traceMaskContours(mask, w, h);
     if (rawLoops.length === 0) continue;
 
-    // Convert pixel coords to centered mm coords, apply corner-preserving smoothing,
-    // and run Clipper2 EvenOdd union to resolve holes cleanly
+    // Convert pixel coords to centered mm coords & run Clipper2 EvenOdd union first
+    // so straight edges collapse cleanly before corner-preserving curve smoothing
     const paths64 = new Paths64();
     for (const loop of rawLoops) {
-      const smoothedLoop = smoothContourPreserveCorners(loop, 52, 2);
-      const mmPts = smoothedLoop.map((p) => ({
+      const mmPts = loop.map((p) => ({
         x: (p.x - w / 2) * scale,
         y: (p.y - h / 2) * scale,
       }));
@@ -395,9 +400,13 @@ export async function traceRasterToVectors(
     if (paths64.length === 0) continue;
     const unified = Clipper.Union(paths64, undefined, FillRule.EvenOdd);
     const cleaned = Clipper.simplifyPaths(unified, simplifyEpsilonMm * CLIPPER_SCALE, true);
-    const shapes: PolygonShape[] = paths64ToShapes(cleaned).filter(
+    const rawShapes: PolygonShape[] = paths64ToShapes(cleaned).filter(
       (s) => polygonAreaMm2(s.outer) >= minAreaMm2
     );
+    const shapes: PolygonShape[] = rawShapes.map((s) => ({
+      outer: smoothContourPreserveCorners(s.outer, 38, 1),
+      holes: s.holes.map((h) => smoothContourPreserveCorners(h, 38, 1)),
+    }));
 
     if (shapes.length === 0) continue;
 
