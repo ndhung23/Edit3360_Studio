@@ -116,6 +116,21 @@ export const TRANSLATIONS = {
       traceSvgBtn: "AI Vẽ lại ảnh gốc thành Vector SVG sạch",
       running: "AI đang phân tích...",
     },
+    history: {
+      buttonLabel: "Lịch sử",
+      title: "Lịch sử thiết kế đã tạo (LocalStorage)",
+      subtitle: "Tự động lưu tối đa 12 mẫu gần nhất trên trình duyệt",
+      saveCurrent: "Lưu mẫu hiện tại",
+      clearAll: "Xóa tất cả",
+      empty: "Chưa có mẫu thiết kế nào được lưu. Hãy import ảnh hoặc vẽ hình để bắt đầu.",
+      layers: "layers",
+      stitches: "mũi",
+      shapes: "hình",
+      load: "Mở lại",
+      delete: "Xóa",
+      savedToast: "Đã lưu thiết kế vào Lịch sử!",
+      loadedToast: (name: string) => `Đã mở lại thiết kế "${name}" từ Lịch sử.`,
+    },
     status: {
       importedSvg: (objs: number, layers: number) =>
         `Đã nhập SVG: ${objs} đối tượng, ${layers} layers`,
@@ -239,6 +254,21 @@ export const TRANSLATIONS = {
       optimizeBtn: "AI Optimize Layer Angles & Stitch Settings",
       traceSvgBtn: "AI Reconstruct Image to Clean Vector SVG",
       running: "AI is analyzing...",
+    },
+    history: {
+      buttonLabel: "History",
+      title: "Saved Design History (LocalStorage)",
+      subtitle: "Auto-saves up to 12 recent designs in your browser",
+      saveCurrent: "Save Current",
+      clearAll: "Clear All",
+      empty: "No saved designs yet. Import an image or draw shapes to start.",
+      layers: "layers",
+      stitches: "stitches",
+      shapes: "shapes",
+      load: "Load",
+      delete: "Delete",
+      savedToast: "Saved design to History!",
+      loadedToast: (name: string) => `Loaded "${name}" from History.`,
     },
     status: {
       importedSvg: (objs: number, layers: number) =>

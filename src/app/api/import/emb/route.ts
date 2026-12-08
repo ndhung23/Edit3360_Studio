@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
     const inspection = await inspectEmbBuffer(buffer);
     if (!inspection.isValidOle2) {
       return NextResponse.json(
-        { error: "Invalid .EMB file: missing OLE2 Compound Document header (D0 CF 11 E0)." },
+        { error: "File .EMB không đúng định dạng hoặc bị hỏng. Vui lòng kiểm tra lại." },
         { status: 400 }
       );
     }

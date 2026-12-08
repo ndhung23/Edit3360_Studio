@@ -6,7 +6,7 @@ export class EmbExportNotAvailableError extends Error {
   constructor(message?: string) {
     super(
       message ??
-        "Native .EMB export requires EMB_PROVIDER=wilcom_com (Windows with Wilcom installed) or EMB_PROVIDER=wilcom_ewa (Wilcom Web API credentials in .env)."
+        "Chưa bật cấu hình xuất file .EMB (cần Wilcom trên máy hoặc Wilcom Web API). Bạn hãy dùng .DST hoặc .PES để xuất ngay cho máy thêu."
     );
     this.name = "EmbExportNotAvailableError";
   }

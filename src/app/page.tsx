@@ -15,9 +15,20 @@ import {
   Undo2,
   Redo2,
   Bot,
+  History,
 } from "lucide-react";
 import { TRANSLATIONS, type Locale } from "@/lib/i18n";
+import { toFriendlyErrorMessage } from "@/lib/friendlyErrors";
 import AiStudioModal, { type AiProvider, type AiTaskMode } from "@/components/AiStudioModal";
+import HistoryModal from "@/components/HistoryModal";
+import {
+  buildVectorThumbnailDataUrl,
+  clearDesignHistory,
+  deleteHistoryItem,
+  loadDesignHistory,
+  saveDesignToHistory,
+  type DesignHistoryItem,
+} from "@/lib/client/historyStorage";
 import type {
   ClipperBooleanOp,
   DigitizedDesign,
@@ -74,7 +85,13 @@ export default function StudioPage() {
   const [isDigitizing, setIsDigitizing] = useState(false);
   const [isAiOpen, setIsAiOpen] = useState(false);
   const [isAiRunning, setIsAiRunning] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<DesignHistoryItem[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHistoryItems(loadDesignHistory());
+  }, []);
 
   // Undo / Redo history & Clipboard
   interface HistorySnapshot {
@@ -324,7 +341,7 @@ export default function StudioPage() {
           setStatusMessage(data.message || "EMB OLE2 inspected.");
         }
       } catch (err) {
-        setStatusMessage(err instanceof Error ? err.message : "EMB import error");
+        setStatusMessage(toFriendlyErrorMessage(err, "import_emb", locale));
       } finally {
         setIsTracing(false);
       }
@@ -348,7 +365,7 @@ export default function StudioPage() {
           setStatusMessage(t.status.importedSvg(newObjs.length, newLayers.length));
         }
       } catch (err) {
-        setStatusMessage(err instanceof Error ? err.message : "SVG import error");
+        setStatusMessage(toFriendlyErrorMessage(err, "import_svg", locale));
       }
       return;
     }
@@ -382,7 +399,7 @@ export default function StudioPage() {
         t.status.tracedRaster(file.name, data.objects.length, data.layers.length)
       );
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : "Raster import error");
+      setStatusMessage(toFriendlyErrorMessage(err, "import_raster", locale));
     } finally {
       setIsTracing(false);
     }
@@ -410,11 +427,22 @@ export default function StudioPage() {
       if (viewMode === "vector" || viewMode === "original") {
         setViewMode("3d_trueview");
       }
+      const thumb = buildVectorThumbnailDataUrl(layers, objects);
+      setHistoryItems(
+        saveDesignToHistory({
+          name: designName,
+          thumbnailDataUrl: thumb,
+          layers,
+          objects,
+          config,
+          totalStitches: data.totalStitches ?? 0,
+        })
+      );
       setStatusMessage(
         t.status.digitized(data.totalStitches, data.widthMm, data.heightMm)
       );
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : "Digitize error");
+      setStatusMessage(toFriendlyErrorMessage(err, "digitize", locale));
     } finally {
       setIsDigitizing(false);
     }
@@ -493,7 +521,7 @@ export default function StudioPage() {
         setIsAiOpen(false);
       }
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : "AI error");
+      setStatusMessage(toFriendlyErrorMessage(err, "ai", locale));
     } finally {
       setIsAiRunning(false);
     }
@@ -522,7 +550,7 @@ export default function StudioPage() {
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : "Export error");
+      setStatusMessage(toFriendlyErrorMessage(err, "export", locale));
     }
   };
 
@@ -682,8 +710,21 @@ export default function StudioPage() {
           ))}
         </div>
 
-        {/* Language Switcher, AI Studio & Export Controls */}
+        {/* Language Switcher, History, AI Studio & Export Controls */}
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsHistoryOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <History className="w-3.5 h-3.5 text-blue-600" />
+            <span>{t.history.buttonLabel}</span>
+            {historyItems.length > 0 && (
+              <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 rounded-full">
+                {historyItems.length}
+              </span>
+            )}
+          </button>
+
           <button
             onClick={() => setIsAiOpen(true)}
             className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer"
@@ -908,6 +949,44 @@ export default function StudioPage() {
         isRunning={isAiRunning}
         onClose={() => setIsAiOpen(false)}
         onRunAi={handleRunAi}
+      />
+
+      <HistoryModal
+        open={isHistoryOpen}
+        locale={locale}
+        items={historyItems}
+        canSaveCurrent={objects.length > 0}
+        onClose={() => setIsHistoryOpen(false)}
+        onSaveCurrent={() => {
+          const thumb = buildVectorThumbnailDataUrl(layers, objects);
+          setHistoryItems(
+            saveDesignToHistory({
+              name: designName,
+              thumbnailDataUrl: thumb,
+              layers,
+              objects,
+              config,
+              totalStitches: digitizedDesign?.totalStitches ?? 0,
+            })
+          );
+          setStatusMessage(t.history.savedToast);
+        }}
+        onLoadItem={(item) => {
+          setDesignName(item.name);
+          setLayers(item.layers);
+          setObjects(item.objects);
+          setConfig(item.config);
+          if (item.layers.length > 0) {
+            setActiveLayerId(item.layers[0].id);
+          }
+          setSelectedObjectIds([]);
+          setDigitizedDesign(null);
+          setViewMode("vector");
+          setIsHistoryOpen(false);
+          setStatusMessage(t.history.loadedToast(item.name));
+        }}
+        onDeleteItem={(id) => setHistoryItems(deleteHistoryItem(id))}
+        onClearAll={() => setHistoryItems(clearDesignHistory())}
       />
     </div>
   );
