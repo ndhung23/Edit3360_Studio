@@ -1,0 +1,151 @@
+import { describe, it, expect } from "vitest";
+import sharp from "sharp";
+import {
+  booleanOp,
+  createRectPolygon,
+  inflateShape,
+  polygonAreaMm2,
+} from "@/lib/clipperService";
+import { digitizeDesign } from "@/lib/server/digitizer";
+import {
+  decodeDstBuffer,
+  exportDstBuffer,
+} from "@/lib/server/exporters/dstExporter";
+import { exportPesBuffer } from "@/lib/server/exporters/pesExporter";
+import { traceRasterToVectors } from "@/lib/server/rasterTracer";
+import type { Layer, VectorObject } from "@/types/embroidery";
+
+describe("Clipper2 Operations", () => {
+  it("computes Difference (punching a hole) and Union accurately in mm", () => {
+    const outer = createRectPolygon(-10, -10, 20, 20); // 400 mm^2
+    const inner = createRectPolygon(-5, -5, 10, 10);  // 100 mm^2
+
+    const diff = booleanOp("difference", [outer], [inner]);
+    expect(diff).toHaveLength(1);
+    expect(diff[0].holes).toHaveLength(1);
+    expect(polygonAreaMm2(diff[0].outer)).toBeCloseTo(400, 1);
+    expect(polygonAreaMm2(diff[0].holes[0])).toBeCloseTo(100, 1);
+
+    const inflated = inflateShape(outer, 1.0);
+    expect(inflated).toHaveLength(1);
+    expect(polygonAreaMm2(inflated[0].outer)).toBeGreaterThan(440);
+  });
+});
+
+describe("Digitizing Engine & Binary Exporters (.DST / .PES)", () => {
+  const layer1: Layer = {
+    id: "l1",
+    name: "Square Tatami",
+    visible: true,
+    locked: false,
+    order: 0,
+    threadColor: { hex: "#2563eb", name: "Blue" },
+    stitchConfig: {
+      style: "tatami",
+      angleDeg: 45,
+      densityMm: 0.4,
+      stitchLengthMm: 3.8,
+      pullCompMm: 0.4,
+      underlay: true,
+    },
+  };
+
+  const layer2: Layer = {
+    id: "l2",
+    name: "Narrow Satin",
+    visible: true,
+    locked: false,
+    order: 1,
+    threadColor: { hex: "#dc2626", name: "Red" },
+    stitchConfig: {
+      style: "satin",
+      angleDeg: 0,
+      densityMm: 0.35,
+      stitchLengthMm: 3.5,
+      pullCompMm: 0.2,
+      underlay: false,
+    },
+  };
+
+  const objects: VectorObject[] = [
+    {
+      id: "o1",
+      name: "Box",
+      layerId: "l1",
+      type: "polygon",
+      geometry: createRectPolygon(-10, -10, 20, 20),
+      fillColor: "#2563eb",
+    },
+    {
+      id: "o2",
+      name: "Stripe",
+      layerId: "l2",
+      type: "polygon",
+      geometry: createRectPolygon(12, -10, 3, 20),
+      fillColor: "#dc2626",
+    },
+  ];
+
+  it("digitizes Tatami and Satin layers and round-trips through .DST", () => {
+    const design = digitizeDesign(
+      [layer1, layer2],
+      objects,
+      { targetWidthMm: 90, defaultStyle: "auto", fullnessMm: 1.0 },
+      "Unit Test Design"
+    );
+
+    expect(design.layers).toHaveLength(2);
+    expect(design.totalStitches).toBeGreaterThan(200);
+    expect(design.colorChanges).toBe(1);
+
+    const dstBuf = exportDstBuffer(design);
+    expect(dstBuf.length).toBeGreaterThan(515);
+    // Ends with 00 00 F3
+    expect(dstBuf[dstBuf.length - 3]).toBe(0x00);
+    expect(dstBuf[dstBuf.length - 2]).toBe(0x00);
+    expect(dstBuf[dstBuf.length - 1]).toBe(0xf3);
+
+    const decoded = decodeDstBuffer(dstBuf);
+    expect(decoded.header.LA).toContain("Unit Test Design");
+    expect(decoded.header.CO).toBe("1");
+    expect(decoded.commands.some((c) => c.type === "color_change")).toBe(true);
+    expect(decoded.commands[decoded.commands.length - 1].type).toBe("end");
+  });
+
+  it("exports valid #PES0001 binary buffer", () => {
+    const design = digitizeDesign(
+      [layer1],
+      [objects[0]],
+      { targetWidthMm: 90, defaultStyle: "tatami", fullnessMm: 1.0 },
+      "PES Test"
+    );
+    const pesBuf = exportPesBuffer(design);
+    expect(pesBuf.subarray(0, 8).toString("ascii")).toBe("#PES0001");
+    const pecOffset = pesBuf.readUInt32LE(8);
+    expect(pecOffset).toBe(48);
+    expect(pesBuf.subarray(pecOffset, pecOffset + 3).toString("ascii")).toBe("LA:");
+  });
+});
+
+describe("Raster Tracer", () => {
+  it("traces a multi-color PNG into color layers and Clipper2 polygons", async () => {
+    // Create a 120x120 synthetic PNG with red & blue blocks on white background
+    const svgMock = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+      <rect width="120" height="120" fill="#ffffff"/>
+      <rect x="15" y="15" width="45" height="90" fill="#dc2626"/>
+      <circle cx="85" cy="60" r="25" fill="#2563eb"/>
+    </svg>`;
+    const pngBuf = await sharp(Buffer.from(svgMock)).png().toBuffer();
+
+    const result = await traceRasterToVectors(pngBuf, {
+      targetWidthMm: 90,
+      maxColors: 2,
+      ignoreWhiteBg: true,
+    });
+
+    expect(result.layers.length).toBe(2);
+    expect(result.objects.length).toBeGreaterThanOrEqual(2);
+    expect(result.widthMm).toBe(90);
+    expect(result.previewDataUrl.startsWith("data:image/png;base64,")).toBe(true);
+  });
+});

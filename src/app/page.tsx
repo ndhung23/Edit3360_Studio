@@ -1,0 +1,507 @@
+"use client";
+
+import React, { useState } from "react";
+import {
+  MousePointer2,
+  Spline,
+  Pentagon,
+  Minus,
+  Square,
+  Circle,
+  Hand,
+  Download,
+  Trash2,
+  Globe,
+} from "lucide-react";
+import { TRANSLATIONS, type Locale } from "@/lib/i18n";
+import type {
+  ClipperBooleanOp,
+  DigitizedDesign,
+  DigitizingGlobalConfig,
+  EditorTool,
+  Layer,
+  VectorObject,
+  ViewMode,
+} from "@/types/embroidery";
+import { booleanOp, inflateShape } from "@/lib/clipperService";
+import { importSvgString } from "@/lib/client/svgImporter";
+import CanvasWorkspace from "@/components/CanvasWorkspace";
+import DigitizingSidebar from "@/components/DigitizingSidebar";
+import LayersPanel from "@/components/LayersPanel";
+
+const INITIAL_LAYER: Layer = {
+  id: "layer-1",
+  name: "Layer 1 (Blue)",
+  visible: true,
+  locked: false,
+  order: 0,
+  threadColor: { hex: "#2563eb", name: "Royal Blue" },
+  stitchConfig: {
+    style: "auto",
+    angleDeg: 45,
+    densityMm: 0.4,
+    stitchLengthMm: 3.8,
+    pullCompMm: 0.4,
+    underlay: true,
+  },
+};
+
+export default function StudioPage() {
+  const [locale, setLocale] = useState<Locale>("vi");
+  const t = TRANSLATIONS[locale];
+
+  const [layers, setLayers] = useState<Layer[]>([INITIAL_LAYER]);
+  const [objects, setObjects] = useState<VectorObject[]>([]);
+  const [activeLayerId, setActiveLayerId] = useState<string>(INITIAL_LAYER.id);
+  const [selectedObjectIds, setSelectedObjectIds] = useState<string[]>([]);
+
+  const [tool, setTool] = useState<EditorTool>("select");
+  const [viewMode, setViewMode] = useState<ViewMode>("vector");
+  const [config, setConfig] = useState<DigitizingGlobalConfig>({
+    targetWidthMm: 90,
+    defaultStyle: "auto",
+    fullnessMm: 1.0,
+  });
+
+  const [designName, setDesignName] = useState("Untitled Design");
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [digitizedDesign, setDigitizedDesign] = useState<DigitizedDesign | null>(null);
+  const [isTracing, setIsTracing] = useState(false);
+  const [isDigitizing, setIsDigitizing] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const handleImportFile = async (file: File) => {
+    setStatusMessage(null);
+    const baseName = file.name.replace(/\.[^.]+$/, "");
+    setDesignName(baseName);
+
+    if (file.name.toLowerCase().endsWith(".svg") || file.type === "image/svg+xml") {
+      try {
+        const text = await file.text();
+        const { layers: newLayers, objects: newObjs } = importSvgString(
+          text,
+          config.targetWidthMm
+        );
+        if (newLayers.length > 0) {
+          setLayers(newLayers);
+          setObjects(newObjs);
+          setActiveLayerId(newLayers[0].id);
+          setSelectedObjectIds([]);
+          setDigitizedDesign(null);
+          setViewMode("vector");
+          setStatusMessage(t.status.importedSvg(newObjs.length, newLayers.length));
+        }
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : "SVG import error");
+      }
+      return;
+    }
+
+    // Raster import (PNG/JPG/WebP) via Node.js sharp + K-Means + Clipper2
+    setIsTracing(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("targetWidthMm", String(config.targetWidthMm));
+      form.append("maxColors", "8");
+      form.append("ignoreWhiteBg", "true");
+
+      const res = await fetch("/api/import/raster", {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Raster trace failed");
+
+      setLayers(data.layers);
+      setObjects(data.objects);
+      if (data.layers.length > 0) {
+        setActiveLayerId(data.layers[0].id);
+      }
+      setPreviewImageUrl(data.previewDataUrl);
+      setSelectedObjectIds([]);
+      setDigitizedDesign(null);
+      setViewMode("vector");
+      setStatusMessage(
+        t.status.tracedRaster(file.name, data.objects.length, data.layers.length)
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Raster import error");
+    } finally {
+      setIsTracing(false);
+    }
+  };
+
+  const handleDigitize = async () => {
+    if (objects.length === 0) return;
+    setIsDigitizing(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch("/api/digitize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          layers,
+          objects,
+          config,
+          name: designName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Digitizing failed");
+
+      setDigitizedDesign(data);
+      if (viewMode === "vector" || viewMode === "original") {
+        setViewMode("3d_trueview");
+      }
+      setStatusMessage(
+        t.status.digitized(data.totalStitches, data.widthMm, data.heightMm)
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Digitize error");
+    } finally {
+      setIsDigitizing(false);
+    }
+  };
+
+  const handleExport = async (format: "dst" | "pes" | "emb") => {
+    if (!digitizedDesign) {
+      setStatusMessage(t.digitizeFirstWarning);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/export/${format}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(digitizedDesign),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Export .${format.toUpperCase()} failed`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${designName.replace(/[^a-zA-Z0-9_-]/g, "_")}.${format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Export error");
+    }
+  };
+
+  const handleClipperBoolean = (op: ClipperBooleanOp) => {
+    const selectedPolys = objects.filter(
+      (o) => selectedObjectIds.includes(o.id) && o.type === "polygon"
+    );
+    if (selectedPolys.length < 2) return;
+
+    const [first, ...rest] = selectedPolys;
+    const resultShapes = booleanOp(
+      op,
+      [first.geometry],
+      rest.map((r) => r.geometry)
+    );
+
+    const remaining = objects.filter((o) => !selectedObjectIds.includes(o.id));
+    const created: VectorObject[] = resultShapes.map((geom, idx) => ({
+      id: `obj-bool-${Date.now()}-${idx}`,
+      name: `${op.toUpperCase()} ${idx + 1}`,
+      layerId: first.layerId,
+      type: "polygon",
+      geometry: geom,
+      fillColor: first.fillColor,
+    }));
+
+    setObjects([...remaining, ...created]);
+    setSelectedObjectIds(created.map((c) => c.id));
+  };
+
+  const handleClipperOffset = (deltaMm: number) => {
+    const nextObjects: VectorObject[] = [];
+    const nextSelected: string[] = [];
+
+    for (const obj of objects) {
+      if (!selectedObjectIds.includes(obj.id) || obj.type !== "polygon") {
+        nextObjects.push(obj);
+        continue;
+      }
+      const offsetShapes = inflateShape(obj.geometry, deltaMm);
+      offsetShapes.forEach((geom, idx) => {
+        const newId = idx === 0 ? obj.id : `obj-off-${Date.now()}-${idx}`;
+        nextObjects.push({ ...obj, id: newId, geometry: geom });
+        nextSelected.push(newId);
+      });
+    }
+
+    setObjects(nextObjects);
+    setSelectedObjectIds(nextSelected);
+  };
+
+  const handleAddLayer = () => {
+    const idx = layers.length + 1;
+    const newLayer: Layer = {
+      id: `layer-${idx}-${Date.now()}`,
+      name: `Layer ${idx}`,
+      visible: true,
+      locked: false,
+      order: layers.length,
+      threadColor: { hex: "#dc2626", name: "Red" },
+      stitchConfig: {
+        style: "auto",
+        angleDeg: 45,
+        densityMm: 0.4,
+        stitchLengthMm: 3.8,
+        pullCompMm: 0.4,
+        underlay: true,
+      },
+    };
+    setLayers((prev) => [...prev, newLayer]);
+    setActiveLayerId(newLayer.id);
+  };
+
+  const handleMoveLayer = (layerId: string, dir: -1 | 1) => {
+    const sorted = [...layers].sort((a, b) => a.order - b.order);
+    const idx = sorted.findIndex((l) => l.id === layerId);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= sorted.length) return;
+    [sorted[idx], sorted[targetIdx]] = [sorted[targetIdx], sorted[idx]];
+    setLayers(sorted.map((l, i) => ({ ...l, order: i })));
+  };
+
+  const handleDeleteLayer = (layerId: string) => {
+    if (layers.length <= 1) return;
+    const nextLayers = layers.filter((l) => l.id !== layerId);
+    setLayers(nextLayers);
+    setObjects((prev) => prev.filter((o) => o.layerId !== layerId));
+    if (activeLayerId === layerId) {
+      setActiveLayerId(nextLayers[0].id);
+    }
+  };
+
+  const tools: { id: EditorTool; label: string; icon: React.ReactNode }[] = [
+    { id: "select", label: t.tools.select, icon: <MousePointer2 className="w-4 h-4" /> },
+    { id: "node_edit", label: t.tools.node_edit, icon: <Spline className="w-4 h-4" /> },
+    { id: "draw_polygon", label: t.tools.draw_polygon, icon: <Pentagon className="w-4 h-4" /> },
+    { id: "draw_polyline", label: t.tools.draw_polyline, icon: <Minus className="w-4 h-4" /> },
+    { id: "draw_rect", label: t.tools.draw_rect, icon: <Square className="w-4 h-4" /> },
+    { id: "draw_ellipse", label: t.tools.draw_ellipse, icon: <Circle className="w-4 h-4" /> },
+    { id: "pan", label: t.tools.pan, icon: <Hand className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-slate-50 overflow-hidden">
+      {/* Top Studio Header */}
+      <header className="h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3">
+          <img
+            src="/logo.png"
+            alt="Edit3360 Studio"
+            className="w-9 h-9 rounded-lg object-contain border border-slate-200 bg-white shadow-sm shrink-0"
+          />
+          <div>
+            <h1 className="text-sm font-bold text-slate-900 leading-tight tracking-tight">
+              Edit3360 Studio
+            </h1>
+            <p className="text-[11px] text-slate-500">
+              {t.brandSubtitle}
+            </p>
+          </div>
+          <span className="text-slate-300 mx-1">|</span>
+          <input
+            type="text"
+            value={designName}
+            placeholder={t.untitledDesign}
+            onChange={(e) => setDesignName(e.target.value)}
+            className="text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/70 focus:bg-white px-2.5 py-1 rounded-md border border-transparent focus:border-blue-500 outline-none"
+          />
+        </div>
+
+        {/* View Mode Switcher */}
+        <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
+          {(
+            [
+              { id: "vector", label: t.viewModes.vector },
+              { id: "2d_stitch", label: t.viewModes["2d_stitch"] },
+              { id: "3d_trueview", label: t.viewModes["3d_trueview"] },
+              { id: "original", label: t.viewModes.original },
+            ] as { id: ViewMode; label: string }[]
+          ).map((vm) => (
+            <button
+              key={vm.id}
+              onClick={() => setViewMode(vm.id)}
+              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                viewMode === vm.id
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {vm.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Language Switcher & Export Controls */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setLocale((l) => (l === "vi" ? "en" : "vi"))}
+            title="Switch Language (VI / EN)"
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Globe className="w-3.5 h-3.5 text-blue-600" />
+            <span>{locale === "vi" ? "VI" : "EN"}</span>
+          </button>
+
+          {digitizedDesign && (
+            <span className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1 rounded-full font-medium">
+              {digitizedDesign.totalStitches.toLocaleString()} {t.stitchesBadge}
+            </span>
+          )}
+          <button
+            disabled={!digitizedDesign}
+            onClick={() => handleExport("dst")}
+            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" /> .DST
+          </button>
+          <button
+            disabled={!digitizedDesign}
+            onClick={() => handleExport("pes")}
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" /> .PES
+          </button>
+          <button
+            title={t.embPhase2Tooltip}
+            onClick={() => handleExport("emb")}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 text-xs font-medium cursor-pointer"
+          >
+            .EMB
+          </button>
+        </div>
+      </header>
+
+      {/* Status Toast */}
+      {statusMessage && (
+        <div className="bg-slate-800 text-white text-xs px-4 py-1.5 flex items-center justify-between shrink-0">
+          <span>{statusMessage}</span>
+          <button
+            onClick={() => setStatusMessage(null)}
+            className="text-slate-400 hover:text-white ml-4"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Main Studio Body */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* Left Digitizing Config Sidebar */}
+        <DigitizingSidebar
+          locale={locale}
+          config={config}
+          isTracing={isTracing}
+          isDigitizing={isDigitizing}
+          selectedCount={selectedObjectIds.length}
+          objectCount={objects.length}
+          onConfigChange={setConfig}
+          onImportFile={handleImportFile}
+          onDigitize={handleDigitize}
+          onClipperBoolean={handleClipperBoolean}
+          onClipperOffset={handleClipperOffset}
+        />
+
+        {/* Vertical Drawing Tool Rail */}
+        <div className="w-12 bg-white border-r border-slate-200 flex flex-col items-center py-3 gap-1.5 shrink-0">
+          {tools.map((t) => (
+            <button
+              key={t.id}
+              title={t.label}
+              onClick={() => {
+                setTool(t.id);
+                if (viewMode !== "vector") setViewMode("vector");
+              }}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                tool === t.id
+                  ? "bg-blue-600 text-white shadow-sm"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {t.icon}
+            </button>
+          ))}
+          <div className="w-6 border-t border-slate-200 my-1" />
+          <button
+            title={t.tools.deleteSelected}
+            disabled={selectedObjectIds.length === 0}
+            onClick={() => {
+              setObjects((prev) =>
+                prev.filter((o) => !selectedObjectIds.includes(o.id))
+              );
+              setSelectedObjectIds([]);
+            }}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:text-red-600 hover:bg-red-50 disabled:opacity-30 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Center Interactive Canvas */}
+        <CanvasWorkspace
+          locale={locale}
+          layers={layers}
+          objects={objects}
+          selectedObjectIds={selectedObjectIds}
+          activeLayerId={activeLayerId}
+          tool={tool}
+          viewMode={viewMode}
+          targetWidthMm={config.targetWidthMm}
+          targetHeightMm={config.targetHeightMm}
+          digitizedDesign={digitizedDesign}
+          previewImageUrl={previewImageUrl}
+          onSelectObjects={setSelectedObjectIds}
+          onUpdateObject={(updated) =>
+            setObjects((prev) =>
+              prev.map((o) => (o.id === updated.id ? updated : o))
+            )
+          }
+          onAddObject={(newObj) => {
+            setObjects((prev) => [...prev, newObj]);
+            setSelectedObjectIds([newObj.id]);
+          }}
+          onDeleteSelected={() => {
+            setObjects((prev) =>
+              prev.filter((o) => !selectedObjectIds.includes(o.id))
+            );
+            setSelectedObjectIds([]);
+          }}
+        />
+
+        {/* Right Layers & Thread Color Panel */}
+        <LayersPanel
+          locale={locale}
+          layers={layers}
+          objects={objects}
+          activeLayerId={activeLayerId}
+          onSelectLayer={setActiveLayerId}
+          onAddLayer={handleAddLayer}
+          onUpdateLayer={(updated) => {
+            setLayers((prev) =>
+              prev.map((l) => (l.id === updated.id ? updated : l))
+            );
+            setObjects((prev) =>
+              prev.map((o) =>
+                o.layerId === updated.id
+                  ? { ...o, fillColor: updated.threadColor.hex }
+                  : o
+              )
+            );
+          }}
+          onMoveLayer={handleMoveLayer}
+          onDeleteLayer={handleDeleteLayer}
+        />
+      </div>
+    </div>
+  );
+}

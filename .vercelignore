@@ -1,0 +1,7 @@
+node_modules
+.next
+docs
+tai_lieu
+note.md
+*.bat
+.env*.local
