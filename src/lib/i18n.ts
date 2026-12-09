@@ -132,6 +132,12 @@ export const TRANSLATIONS = {
       savedToast: "Đã lưu thiết kế vào Lịch sử!",
       loadedToast: (name: string) => `Đã mở lại thiết kế "${name}" từ Lịch sử.`,
     },
+    mobileTabs: {
+      canvas: "Vẽ / Xem",
+      importConfig: "Nhập & Cài đặt",
+      layers: "Layers & Màu",
+      digitize: "Số hóa",
+    },
     status: {
       importedSvg: (objs: number, layers: number) =>
         `Đã nhập SVG: ${objs} đối tượng, ${layers} layers`,
@@ -271,6 +277,12 @@ export const TRANSLATIONS = {
       delete: "Delete",
       savedToast: "Saved design to History!",
       loadedToast: (name: string) => `Loaded "${name}" from History.`,
+    },
+    mobileTabs: {
+      canvas: "Canvas",
+      importConfig: "Import & Setup",
+      layers: "Layers",
+      digitize: "Digitize",
     },
     status: {
       importedSvg: (objs: number, layers: number) =>

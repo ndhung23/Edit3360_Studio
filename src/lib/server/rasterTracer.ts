@@ -1,11 +1,18 @@
 import sharp from "sharp";
-import { Clipper, FillRule, Paths64 } from "clipper2-js";
-import type { Layer, Point2D, PolygonShape, VectorObject } from "@/types/embroidery";
+import { Clipper, EndType, FillRule, JoinType, Paths64 } from "clipper2-js";
+import type {
+  Layer,
+  ObjectRole,
+  Point2D,
+  PolygonShape,
+  VectorObject,
+} from "@/types/embroidery";
 import {
   CLIPPER_SCALE,
   paths64ToShapes,
   polygonAreaMm2,
-  simplifyPolygon,
+  shapeToPaths64,
+  shapesToPaths64,
   toPath64,
 } from "@/lib/clipperService";
 
@@ -15,6 +22,7 @@ export interface RasterTraceOptions {
   ignoreWhiteBg?: boolean;
   simplifyEpsilonMm?: number;
   minAreaMm2?: number;
+  overlapMm?: number;
 }
 
 interface RGB {
@@ -292,6 +300,7 @@ export async function traceRasterToVectors(
   const ignoreWhiteBg = options.ignoreWhiteBg ?? true;
   const simplifyEpsilonMm = options.simplifyEpsilonMm ?? 0.04;
   const minAreaMm2 = options.minAreaMm2 ?? 0.12;
+  const overlapMm = options.overlapMm ?? 0.6;
 
   // Resize with Mitchell kernel (no Lanczos ringing) for crisp text & serifs
   const resized = sharp(imageBuffer)
@@ -360,27 +369,41 @@ export async function traceRasterToVectors(
     pixelCluster[fgIndices[i]] = labels[i];
   }
 
-  const layers: Layer[] = [];
-  const objects: VectorObject[] = [];
-  let objCounter = 1;
+  const ringPerimeterMm = (pts: Point2D[]): number => {
+    if (pts.length < 2) return 0;
+    let p = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      p += Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    return p;
+  };
 
-  // Sort clusters by pixel count descending (larger background fills first, details on top)
-  const clusterCounts = centroids.map((_, idx) => ({ idx, count: 0 }));
-  for (let i = 0; i < labels.length; i++) {
-    clusterCounts[labels[i]].count++;
+  interface TracedCluster {
+    cIdx: number;
+    hex: string;
+    rgb: RGB;
+    shapes: PolygonShape[];
+    totalAreaMm2: number;
+    avgWidthMm: number;
+    role: ObjectRole;
   }
-  clusterCounts.sort((a, b) => b.count - a.count);
 
-  let layerOrder = 0;
-  for (const { idx: cIdx, count } of clusterCounts) {
-    if (count < 6) continue;
-    const hex = rgbToHex(centroids[cIdx]);
+  const tracedClusters: TracedCluster[] = [];
 
+  for (let cIdx = 0; cIdx < centroids.length; cIdx++) {
+    let count = 0;
     const mask = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) {
-      if (pixelCluster[i] === cIdx) mask[i] = 1;
+      if (pixelCluster[i] === cIdx) {
+        mask[i] = 1;
+        count++;
+      }
     }
+    if (count < 6) continue;
 
+    const hex = rgbToHex(centroids[cIdx]);
     const rawLoops = traceMaskContours(mask, w, h);
     if (rawLoops.length === 0) continue;
 
@@ -410,36 +433,130 @@ export async function traceRasterToVectors(
 
     if (shapes.length === 0) continue;
 
+    let totalAreaMm2 = 0;
+    let totalPerimMm = 0;
+    for (const s of shapes) {
+      let sArea = polygonAreaMm2(s.outer);
+      let sPerim = ringPerimeterMm(s.outer);
+      for (const h of s.holes) {
+        sArea -= polygonAreaMm2(h);
+        sPerim += ringPerimeterMm(h);
+      }
+      totalAreaMm2 += Math.max(0, sArea);
+      totalPerimMm += sPerim;
+    }
+
+    const avgWidthMm = totalPerimMm > 1e-3 ? (2 * totalAreaMm2) / totalPerimMm : 0;
+    const rgb = centroids[cIdx];
+    const luminance = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+
+    let role: ObjectRole = "fill";
+    if (avgWidthMm <= 4.2 || (avgWidthMm <= 5.5 && luminance < 75)) {
+      role = "border";
+    } else if (totalAreaMm2 < 12.0) {
+      role = "detail";
+    }
+
+    tracedClusters.push({
+      cIdx,
+      hex,
+      rgb,
+      shapes,
+      totalAreaMm2,
+      avgWidthMm,
+      role,
+    });
+  }
+
+  // Sort by sew-order role (fill -> detail -> border), then largest area first within each role
+  const rolePriority: Record<ObjectRole, number> = {
+    fill: 0,
+    detail: 1,
+    border: 2,
+  };
+  tracedClusters.sort((a, b) => {
+    const pDiff = rolePriority[a.role] - rolePriority[b.role];
+    if (pDiff !== 0) return pDiff;
+    return b.totalAreaMm2 - a.totalAreaMm2;
+  });
+
+  // Apply explicit vector overlap: underlying fills extend under upper layers without bloating outer silhouette
+  if (overlapMm > 0.05 && tracedClusters.length > 1) {
+    for (let i = 0; i < tracedClusters.length - 1; i++) {
+      const cur = tracedClusters[i];
+      if (cur.role === "border") continue; // Satin borders stay centered on their boundary
+
+      const upperShapes: PolygonShape[] = [];
+      for (let j = i + 1; j < tracedClusters.length; j++) {
+        upperShapes.push(...tracedClusters[j].shapes);
+      }
+      if (upperShapes.length === 0) continue;
+
+      const upperPaths = shapesToPaths64(upperShapes);
+      const updatedShapes: PolygonShape[] = [];
+
+      for (const s of cur.shapes) {
+        const origPaths = shapeToPaths64(s);
+        const inflated = Clipper.InflatePaths(
+          origPaths,
+          overlapMm * CLIPPER_SCALE,
+          JoinType.Round,
+          EndType.Polygon,
+          2.0
+        );
+        const allowedRegion = Clipper.Union(origPaths, upperPaths, FillRule.NonZero);
+        const overlapped = Clipper.Intersect(inflated, allowedRegion, FillRule.NonZero);
+        const res = paths64ToShapes(overlapped);
+        if (res.length > 0) {
+          updatedShapes.push(...res);
+        } else {
+          updatedShapes.push(s);
+        }
+      }
+      cur.shapes = updatedShapes;
+    }
+  }
+
+  const layers: Layer[] = [];
+  const objects: VectorObject[] = [];
+  let objCounter = 1;
+
+  for (let layerOrder = 0; layerOrder < tracedClusters.length; layerOrder++) {
+    const cluster = tracedClusters[layerOrder];
     const layerId = `layer-${layerOrder + 1}-${Date.now()}`;
     layers.push({
       id: layerId,
-      name: `Color ${layerOrder + 1} (${hex})`,
+      name: `Color ${layerOrder + 1} (${cluster.hex})`,
       visible: true,
       locked: false,
       order: layerOrder,
-      threadColor: { hex, name: hex },
+      threadColor: { hex: cluster.hex, name: cluster.hex },
       stitchConfig: {
-        style: "auto",
+        style: cluster.role === "border" ? "satin" : "auto",
         angleDeg: 45 + (layerOrder % 4) * 30,
         densityMm: 0.4,
         stitchLengthMm: 3.8,
         pullCompMm: 0.4,
+        pushCompMm: -0.1,
+        overlapMm,
+        shorteningEnabled: true,
+        fractionalSpacing: 0.35,
         underlay: true,
       },
     });
 
-    for (const shape of shapes) {
+    for (const shape of cluster.shapes) {
       objects.push({
         id: `obj-${objCounter++}-${Date.now()}`,
         name: `Shape ${objCounter - 1}`,
         layerId,
         type: "polygon",
         geometry: shape,
-        fillColor: hex,
+        fillColor: cluster.hex,
+        role: cluster.role,
+        overlapApplied: cluster.role !== "border" && layerOrder < tracedClusters.length - 1,
       });
     }
-
-    layerOrder++;
   }
 
   return {

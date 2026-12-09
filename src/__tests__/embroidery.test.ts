@@ -7,9 +7,12 @@ import {
 } from "@/lib/server/emb/ole2Inspector";
 import { extractJsonFromAiText } from "@/lib/server/aiService";
 import {
+  applyDirectionalPullPush,
   autoSplitComplexPolygon,
   booleanOp,
+  createEllipsePolygon,
   createRectPolygon,
+  decomposePolygonWithAngles,
   inflateShape,
   polygonAreaMm2,
 } from "@/lib/clipperService";
@@ -295,5 +298,116 @@ describe("Embroidery Standards: Auto-Split Serif Blocks & <= 12.7mm Stitch Limit
         expect(segLen).toBeLessThanOrEqual(OPTIMAL_MAX_STITCH_MM);
       }
     }
+  });
+
+  it("decomposes an H polygon at T-junctions with seam overlap and per-block angles", () => {
+    const hShape = {
+      outer: [
+        { x: -10, y: -15 }, { x: -4, y: -15 }, { x: -4, y: -3 }, { x: 4, y: -3 },
+        { x: 4, y: -15 }, { x: 10, y: -15 }, { x: 10, y: 15 }, { x: 4, y: 15 },
+        { x: 4, y: 3 }, { x: -4, y: 3 }, { x: -4, y: 15 }, { x: -10, y: 15 },
+      ],
+      holes: [],
+    };
+    const blocks = decomposePolygonWithAngles(hShape, 0.8, 0.45);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    // Sum of block areas should exceed parent area slightly due to 0.45mm seam overlap
+    const parentArea = polygonAreaMm2(hShape.outer);
+    const sumArea = blocks.reduce((acc, b) => acc + polygonAreaMm2(b.shape.outer), 0);
+    expect(sumArea).toBeGreaterThan(parentArea);
+  });
+
+  it("applies directional Pull along stitch angle and Push perpendicular to stitch angle", () => {
+    const rect = createRectPolygon(-10, -10, 20, 20); // [-10, 10] x [-10, 10]
+    const comp = applyDirectionalPullPush(rect, 0, 0.5, -0.2);
+    expect(comp).toHaveLength(1);
+    const xs = comp[0].outer.map((p) => p.x);
+    const ys = comp[0].outer.map((p) => p.y);
+    const widthX = Math.max(...xs) - Math.min(...xs);
+    const heightY = Math.max(...ys) - Math.min(...ys);
+    expect(widthX).toBeCloseTo(21.0, 1);
+    expect(heightY).toBeCloseTo(19.6, 1);
+  });
+
+  it("applies shortening and fractional spacing on a Satin ring with a hole", () => {
+    const outer = createEllipsePolygon(0, 0, 12, 12, 48);
+    const inner = createEllipsePolygon(0, 0, 7, 7, 48);
+    const ringDiff = booleanOp("difference", [outer], [inner]);
+    expect(ringDiff).toHaveLength(1);
+
+    const ringLayer: Layer = {
+      id: "l-ring",
+      name: "Ring Satin",
+      visible: true,
+      locked: false,
+      order: 0,
+      threadColor: { hex: "#ea580c", name: "Orange" },
+      stitchConfig: {
+        style: "satin",
+        angleDeg: 0,
+        densityMm: 0.35,
+        stitchLengthMm: 4.0,
+        pullCompMm: 0,
+        pushCompMm: 0,
+        shorteningEnabled: true,
+        fractionalSpacing: 0.35,
+        underlay: false,
+      },
+    };
+    const ringObj: VectorObject = {
+      id: "o-ring",
+      name: "Donut",
+      layerId: "l-ring",
+      type: "polygon",
+      geometry: ringDiff[0],
+      fillColor: "#ea580c",
+    };
+
+    const design = digitizeDesign(
+      [ringLayer],
+      [ringObj],
+      { targetWidthMm: 90, defaultStyle: "satin", fullnessMm: 0 },
+      "Ring Shortening Test"
+    );
+    const stitches = design.layers[0].stitches.filter((s) => s.type === "stitch");
+    expect(stitches.length).toBeGreaterThan(50);
+    // Verify shortened stitches exist inside the ring (radius between 7.5 and 11.5mm)
+    const midRadiusStitches = stitches.filter((s) => {
+      const r = Math.hypot(s.x, s.y);
+      return r > 7.6 && r < 11.2;
+    });
+    expect(midRadiusStitches.length).toBeGreaterThan(5);
+  });
+
+  it("sorts Satin borders after Tatami fills and applies explicit overlap in rasterTracer", async () => {
+    // 120x120 image: transparent bg, large yellow square fill (20..100), dark thin border (3px) around it
+    const w = 120;
+    const h = 120;
+    const raw = Buffer.alloc(w * h * 4, 0);
+    for (let y = 20; y < 100; y++) {
+      for (let x = 20; x < 100; x++) {
+        const idx = (y * w + x) * 4;
+        const isBorder = x < 24 || x >= 96 || y < 24 || y >= 96;
+        if (isBorder) {
+          raw[idx] = 20; raw[idx + 1] = 20; raw[idx + 2] = 20; raw[idx + 3] = 255;
+        } else {
+          raw[idx] = 240; raw[idx + 1] = 190; raw[idx + 2] = 30; raw[idx + 3] = 255;
+        }
+      }
+    }
+    const pngBuf = await sharp(raw, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+    const traced = await traceRasterToVectors(pngBuf, {
+      targetWidthMm: 80,
+      maxColors: 3,
+      overlapMm: 0.6,
+    });
+
+    expect(traced.layers.length).toBe(2);
+    // Layer 0 should be the yellow fill, Layer 1 should be the dark border
+    const fillObj = traced.objects.find((o) => o.layerId === traced.layers[0].id);
+    const borderObj = traced.objects.find((o) => o.layerId === traced.layers[1].id);
+    expect(fillObj?.role).toBe("fill");
+    expect(fillObj?.overlapApplied).toBe(true);
+    expect(borderObj?.role).toBe("border");
   });
 });

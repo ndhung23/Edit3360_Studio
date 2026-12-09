@@ -66,7 +66,7 @@ export default function LayersPanel({
   const t = TRANSLATIONS[locale].layers;
 
   return (
-    <aside className="w-76 bg-white border-l border-slate-200 flex flex-col h-full overflow-hidden shrink-0">
+    <aside className="w-full md:w-76 bg-white md:border-l border-slate-200 flex flex-col h-full overflow-hidden shrink-0">
       {/* Header */}
       <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">

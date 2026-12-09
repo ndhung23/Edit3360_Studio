@@ -16,6 +16,10 @@ import {
   Redo2,
   Bot,
   History,
+  SlidersHorizontal,
+  Layers as LayersIcon,
+  Sparkles,
+  PencilRuler,
 } from "lucide-react";
 import { TRANSLATIONS, type Locale } from "@/lib/i18n";
 import { toFriendlyErrorMessage } from "@/lib/friendlyErrors";
@@ -91,6 +95,7 @@ export default function StudioPage() {
   const [isAiRunning, setIsAiRunning] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<DesignHistoryItem[]>([]);
+  const [mobileTab, setMobileTab] = useState<"canvas" | "setup" | "layers">("canvas");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -689,35 +694,35 @@ export default function StudioPage() {
   ];
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-50 overflow-hidden">
+    <div className="h-dvh w-screen flex flex-col bg-slate-50 overflow-hidden">
       {/* Top Studio Header */}
-      <header className="h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
+      <header className="h-14 bg-white border-b border-slate-200 px-2.5 md:px-4 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 md:gap-3 min-w-0">
           <img
             src="/logo.png"
             alt="Edit3360 Studio"
-            className="w-9 h-9 rounded-lg object-contain border border-slate-200 bg-white shadow-sm shrink-0"
+            className="w-8 h-8 md:w-9 md:h-9 rounded-lg object-contain border border-slate-200 bg-white shadow-sm shrink-0"
           />
-          <div>
-            <h1 className="text-sm font-bold text-slate-900 leading-tight tracking-tight">
+          <div className="min-w-0">
+            <h1 className="text-xs md:text-sm font-bold text-slate-900 leading-tight tracking-tight truncate">
               Edit3360 Studio
             </h1>
-            <p className="text-[11px] text-slate-500">
+            <p className="hidden lg:block text-[11px] text-slate-500">
               {t.brandSubtitle}
             </p>
           </div>
-          <span className="text-slate-300 mx-1">|</span>
+          <span className="hidden sm:inline text-slate-300 mx-1">|</span>
           <input
             type="text"
             value={designName}
             placeholder={t.untitledDesign}
             onChange={(e) => setDesignName(e.target.value)}
-            className="text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/70 focus:bg-white px-2.5 py-1 rounded-md border border-transparent focus:border-blue-500 outline-none"
+            className="hidden sm:block w-32 md:w-44 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/70 focus:bg-white px-2.5 py-1 rounded-md border border-transparent focus:border-blue-500 outline-none truncate"
           />
         </div>
 
-        {/* View Mode Switcher */}
-        <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
+        {/* Desktop View Mode Switcher */}
+        <div className="hidden md:flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
           {(
             [
               { id: "vector", label: t.viewModes.vector },
@@ -741,15 +746,16 @@ export default function StudioPage() {
         </div>
 
         {/* Language Switcher, History, AI Studio & Export Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 md:gap-2 shrink-0">
           <button
             onClick={() => setIsHistoryOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            title={t.history.buttonLabel}
+            className="px-2 md:px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
           >
             <History className="w-3.5 h-3.5 text-blue-600" />
-            <span>{t.history.buttonLabel}</span>
+            <span className="hidden sm:inline">{t.history.buttonLabel}</span>
             {historyItems.length > 0 && (
-              <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 rounded-full">
+              <span className="text-[10px] bg-slate-200 text-slate-700 px-1 rounded-full">
                 {historyItems.length}
               </span>
             )}
@@ -757,57 +763,85 @@ export default function StudioPage() {
 
           <button
             onClick={() => setIsAiOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer"
+            title={t.ai.buttonLabel}
+            className="px-2 md:px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold flex items-center gap-1 shadow-xs cursor-pointer"
           >
             <Bot className="w-3.5 h-3.5" />
-            <span>{t.ai.buttonLabel}</span>
+            <span className="hidden sm:inline">{t.ai.buttonLabel}</span>
           </button>
 
           <button
             onClick={() => setLocale((l) => (l === "vi" ? "en" : "vi"))}
             title="Switch Language (VI / EN)"
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
           >
             <Globe className="w-3.5 h-3.5 text-blue-600" />
             <span>{locale === "vi" ? "VI" : "EN"}</span>
           </button>
 
           {digitizedDesign && (
-            <span className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1 rounded-full font-medium">
+            <span className="hidden lg:inline text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1 rounded-full font-medium">
               {digitizedDesign.totalStitches.toLocaleString()} {t.stitchesBadge}
             </span>
           )}
           <button
             disabled={!digitizedDesign}
             onClick={() => handleExport("dst")}
-            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-2 md:px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] md:text-xs font-semibold flex items-center gap-1 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" /> .DST
+            <Download className="w-3 h-3 md:w-3.5 md:h-3.5" /> .DST
           </button>
           <button
             disabled={!digitizedDesign}
             onClick={() => handleExport("pes")}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-2 md:px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] md:text-xs font-semibold flex items-center gap-1 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" /> .PES
+            <Download className="w-3 h-3 md:w-3.5 md:h-3.5" /> .PES
           </button>
           <button
             title={t.embPhase2Tooltip}
             onClick={() => handleExport("emb")}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 text-xs font-medium cursor-pointer"
+            className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 text-xs font-medium cursor-pointer"
           >
             .EMB
           </button>
         </div>
       </header>
 
+      {/* Mobile View Mode Strip */}
+      <div className="md:hidden bg-white border-b border-slate-200 px-2 py-1.5 flex items-center gap-1 overflow-x-auto shrink-0">
+        {(
+          [
+            { id: "vector", label: t.viewModes.vector },
+            { id: "2d_stitch", label: t.viewModes["2d_stitch"] },
+            { id: "3d_trueview", label: t.viewModes["3d_trueview"] },
+            { id: "original", label: t.viewModes.original },
+          ] as { id: ViewMode; label: string }[]
+        ).map((vm) => (
+          <button
+            key={vm.id}
+            onClick={() => {
+              setViewMode(vm.id);
+              setMobileTab("canvas");
+            }}
+            className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 ${
+              viewMode === vm.id
+                ? "bg-blue-600 text-white"
+                : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            {vm.label}
+          </button>
+        ))}
+      </div>
+
       {/* Status Toast */}
       {statusMessage && (
         <div className="bg-slate-800 text-white text-xs px-4 py-1.5 flex items-center justify-between shrink-0">
-          <span>{statusMessage}</span>
+          <span className="truncate">{statusMessage}</span>
           <button
             onClick={() => setStatusMessage(null)}
-            className="text-slate-400 hover:text-white ml-4"
+            className="text-slate-400 hover:text-white ml-4 shrink-0"
           >
             ✕
           </button>
@@ -815,48 +849,61 @@ export default function StudioPage() {
       )}
 
       {/* Main Studio Body */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
         {/* Left Digitizing Config Sidebar */}
-        <DigitizingSidebar
-          locale={locale}
-          config={config}
-          isTracing={isTracing}
-          isDigitizing={isDigitizing}
-          selectedCount={selectedObjectIds.length}
-          objectCount={objects.length}
-          onConfigChange={setConfig}
-          onImportFile={handleImportFile}
-          onDigitize={handleDigitize}
-          onClipperBoolean={handleClipperBoolean}
-          onClipperOffset={handleClipperOffset}
-          onAutoSplitBlocks={handleAutoSplitBlocks}
-        />
+        <div
+          className={`${
+            mobileTab === "setup" ? "flex-1 flex overflow-hidden" : "hidden"
+          } md:flex md:flex-none md:h-full`}
+        >
+          <DigitizingSidebar
+            locale={locale}
+            config={config}
+            isTracing={isTracing}
+            isDigitizing={isDigitizing}
+            selectedCount={selectedObjectIds.length}
+            objectCount={objects.length}
+            onConfigChange={setConfig}
+            onImportFile={handleImportFile}
+            onDigitize={() => {
+              handleDigitize();
+              setMobileTab("canvas");
+            }}
+            onClipperBoolean={handleClipperBoolean}
+            onClipperOffset={handleClipperOffset}
+            onAutoSplitBlocks={handleAutoSplitBlocks}
+          />
+        </div>
 
-        {/* Vertical Drawing Tool Rail */}
-        <div className="w-12 bg-white border-r border-slate-200 flex flex-col items-center py-3 gap-1.5 shrink-0">
-          {tools.map((t) => (
+        {/* Drawing Tool Rail (Horizontal on mobile Canvas, Vertical on desktop) */}
+        <div
+          className={`${
+            mobileTab === "canvas" ? "flex" : "hidden"
+          } md:flex flex-row md:flex-col items-center justify-start px-2 py-1.5 md:py-3 gap-1 md:gap-1.5 bg-white border-b md:border-b-0 md:border-r border-slate-200 overflow-x-auto md:w-12 shrink-0`}
+        >
+          {tools.map((tItem) => (
             <button
-              key={t.id}
-              title={`${t.label} (${t.shortcut})`}
+              key={tItem.id}
+              title={`${tItem.label} (${tItem.shortcut})`}
               onClick={() => {
-                setTool(t.id);
+                setTool(tItem.id);
                 if (viewMode !== "vector") setViewMode("vector");
               }}
-              className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                tool === t.id
+              className={`w-8 h-8 md:w-9 md:h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                tool === tItem.id
                   ? "bg-blue-600 text-white shadow-sm"
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >
-              {t.icon}
+              {tItem.icon}
             </button>
           ))}
-          <div className="w-6 border-t border-slate-200 my-1" />
+          <div className="w-px h-5 md:w-6 md:h-px bg-slate-200 mx-0.5 md:my-1 shrink-0" />
           <button
             title="Undo (Ctrl+Z)"
             disabled={historyPast.length === 0}
             onClick={handleUndo}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+            className="w-8 h-8 md:w-9 md:h-9 rounded-lg flex items-center justify-center shrink-0 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -864,7 +911,7 @@ export default function StudioPage() {
             title="Redo (Ctrl+Y)"
             disabled={historyFuture.length === 0}
             onClick={handleRedo}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+            className="w-8 h-8 md:w-9 md:h-9 rounded-lg flex items-center justify-center shrink-0 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
           >
             <Redo2 className="w-4 h-4" />
           </button>
@@ -878,100 +925,154 @@ export default function StudioPage() {
               );
               setSelectedObjectIds([]);
             }}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:text-red-600 hover:bg-red-50 disabled:opacity-30 cursor-pointer"
+            className="w-8 h-8 md:w-9 md:h-9 rounded-lg flex items-center justify-center shrink-0 text-slate-500 hover:text-red-600 hover:bg-red-50 disabled:opacity-30 cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
           </button>
         </div>
 
         {/* Center Interactive Canvas */}
-        <CanvasWorkspace
-          locale={locale}
-          layers={layers}
-          objects={objects}
-          selectedObjectIds={selectedObjectIds}
-          activeLayerId={activeLayerId}
-          tool={tool}
-          viewMode={viewMode}
-          targetWidthMm={config.targetWidthMm}
-          targetHeightMm={config.targetHeightMm}
-          digitizedDesign={digitizedDesign}
-          previewImageUrl={previewImageUrl}
-          onSelectObjects={setSelectedObjectIds}
-          onInteractionStart={pushHistory}
-          onUpdateObject={(updated) =>
-            setObjects((prev) =>
-              prev.map((o) => (o.id === updated.id ? updated : o))
-            )
-          }
-          onAddObject={(newObj) => {
-            pushHistory();
-            setObjects((prev) => [...prev, newObj]);
-            setSelectedObjectIds([newObj.id]);
-          }}
-          onDeleteSelected={() => {
-            pushHistory();
-            setObjects((prev) =>
-              prev.filter((o) => !selectedObjectIds.includes(o.id))
-            );
-            setSelectedObjectIds([]);
-          }}
-        />
+        <div
+          className={`${
+            mobileTab === "canvas" ? "flex-1 flex overflow-hidden" : "hidden"
+          } md:flex md:flex-1 md:h-full`}
+        >
+          <CanvasWorkspace
+            locale={locale}
+            layers={layers}
+            objects={objects}
+            selectedObjectIds={selectedObjectIds}
+            activeLayerId={activeLayerId}
+            tool={tool}
+            viewMode={viewMode}
+            targetWidthMm={config.targetWidthMm}
+            targetHeightMm={config.targetHeightMm}
+            digitizedDesign={digitizedDesign}
+            previewImageUrl={previewImageUrl}
+            onSelectObjects={setSelectedObjectIds}
+            onInteractionStart={pushHistory}
+            onUpdateObject={(updated) =>
+              setObjects((prev) =>
+                prev.map((o) => (o.id === updated.id ? updated : o))
+              )
+            }
+            onAddObject={(newObj) => {
+              pushHistory();
+              setObjects((prev) => [...prev, newObj]);
+              setSelectedObjectIds([newObj.id]);
+            }}
+            onDeleteSelected={() => {
+              pushHistory();
+              setObjects((prev) =>
+                prev.filter((o) => !selectedObjectIds.includes(o.id))
+              );
+              setSelectedObjectIds([]);
+            }}
+          />
+        </div>
 
         {/* Right Layers & Thread Color Panel */}
-        <LayersPanel
-          locale={locale}
-          layers={layers}
-          objects={objects}
-          selectedObjectIds={selectedObjectIds}
-          activeLayerId={activeLayerId}
-          onSelectLayer={setActiveLayerId}
-          onAddLayer={handleAddLayer}
-          onUpdateLayer={(updated) => {
-            setLayers((prev) =>
-              prev.map((l) => (l.id === updated.id ? updated : l))
-            );
-            setObjects((prev) =>
-              prev.map((o) =>
-                o.layerId === updated.id
-                  ? { ...o, fillColor: updated.threadColor.hex }
-                  : o
+        <div
+          className={`${
+            mobileTab === "layers" ? "flex-1 flex overflow-hidden" : "hidden"
+          } md:flex md:flex-none md:h-full`}
+        >
+          <LayersPanel
+            locale={locale}
+            layers={layers}
+            objects={objects}
+            selectedObjectIds={selectedObjectIds}
+            activeLayerId={activeLayerId}
+            onSelectLayer={setActiveLayerId}
+            onAddLayer={handleAddLayer}
+            onUpdateLayer={(updated) => {
+              setLayers((prev) =>
+                prev.map((l) => (l.id === updated.id ? updated : l))
+              );
+              setObjects((prev) =>
+                prev.map((o) =>
+                  o.layerId === updated.id
+                    ? { ...o, fillColor: updated.threadColor.hex }
+                    : o
+                )
+              );
+            }}
+            onMoveLayer={handleMoveLayer}
+            onDeleteLayer={handleDeleteLayer}
+            onUpdateObject={(updated) =>
+              setObjects((prev) =>
+                prev.map((o) => (o.id === updated.id ? updated : o))
               )
-            );
-          }}
-          onMoveLayer={handleMoveLayer}
-          onDeleteLayer={handleDeleteLayer}
-          onUpdateObject={(updated) =>
-            setObjects((prev) =>
-              prev.map((o) => (o.id === updated.id ? updated : o))
-            )
-          }
-          onExtractHole={(objectId, holeIndex) => {
-            const target = objects.find((o) => o.id === objectId);
-            if (!target) return;
-            const holePts = target.geometry.holes[holeIndex];
-            if (!holePts || holePts.length < 3) return;
-            const nextHoles = target.geometry.holes.filter((_, i) => i !== holeIndex);
-            const extracted: VectorObject = {
-              id: `obj-hole-${Date.now()}`,
-              name: `${target.name} Hole ${holeIndex + 1}`,
-              layerId: target.layerId,
-              type: "polygon",
-              geometry: { outer: [...holePts].reverse(), holes: [] },
-              fillColor: target.fillColor,
-            };
-            setObjects((prev) => [
-              ...prev.map((o) =>
-                o.id === objectId
-                  ? { ...o, geometry: { ...o.geometry, holes: nextHoles } }
-                  : o
-              ),
-              extracted,
-            ]);
-            setSelectedObjectIds([extracted.id]);
-          }}
-        />
+            }
+            onExtractHole={(objectId, holeIndex) => {
+              const target = objects.find((o) => o.id === objectId);
+              if (!target) return;
+              const holePts = target.geometry.holes[holeIndex];
+              if (!holePts || holePts.length < 3) return;
+              const nextHoles = target.geometry.holes.filter((_, i) => i !== holeIndex);
+              const extracted: VectorObject = {
+                id: `obj-hole-${Date.now()}`,
+                name: `${target.name} Hole ${holeIndex + 1}`,
+                layerId: target.layerId,
+                type: "polygon",
+                geometry: { outer: [...holePts].reverse(), holes: [] },
+                fillColor: target.fillColor,
+              };
+              setObjects((prev) => [
+                ...prev.map((o) =>
+                  o.id === objectId
+                    ? { ...o, geometry: { ...o.geometry, holes: nextHoles } }
+                    : o
+                ),
+                extracted,
+              ]);
+              setSelectedObjectIds([extracted.id]);
+            }}
+          />
+        </div>
       </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="md:hidden h-14 bg-white border-t border-slate-200 grid grid-cols-4 shrink-0">
+        <button
+          onClick={() => setMobileTab("canvas")}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            mobileTab === "canvas" ? "text-blue-600" : "text-slate-500"
+          }`}
+        >
+          <PencilRuler className="w-4 h-4" />
+          <span>{t.mobileTabs.canvas}</span>
+        </button>
+        <button
+          onClick={() => setMobileTab("setup")}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            mobileTab === "setup" ? "text-blue-600" : "text-slate-500"
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+          <span>{t.mobileTabs.importConfig}</span>
+        </button>
+        <button
+          onClick={() => setMobileTab("layers")}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            mobileTab === "layers" ? "text-blue-600" : "text-slate-500"
+          }`}
+        >
+          <LayersIcon className="w-4 h-4" />
+          <span>{t.mobileTabs.layers}</span>
+        </button>
+        <button
+          disabled={objects.length === 0 || isDigitizing}
+          onClick={() => {
+            handleDigitize();
+            setMobileTab("canvas");
+          }}
+          className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-white bg-blue-600 disabled:bg-slate-300"
+        >
+          <Sparkles className="w-4 h-4" />
+          <span>{t.mobileTabs.digitize}</span>
+        </button>
+      </nav>
       <AiStudioModal
         open={isAiOpen}
         locale={locale}

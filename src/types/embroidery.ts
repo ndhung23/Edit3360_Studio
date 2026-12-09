@@ -10,12 +10,20 @@ export interface PolygonShape {
 
 export type StitchStyle = "auto" | "tatami" | "satin" | "running";
 
+export type ObjectRole = "fill" | "border" | "detail";
+
+export type FabricPreset = "standard" | "stretch" | "heavy";
+
 export interface LayerStitchConfig {
   style: StitchStyle;
   angleDeg: number;      // e.g. 45
   densityMm: number;     // row spacing in mm, e.g. 0.4
   stitchLengthMm: number;// max stitch length in mm, e.g. 3.8
-  pullCompMm: number;    // pull compensation / fullness in mm, e.g. 0.2 - 1.4
+  pullCompMm: number;    // pull compensation along stitch axis in mm, e.g. 0.3 - 1.4
+  pushCompMm?: number;   // push compensation perpendicular to stitch axis (typically <= 0, e.g. -0.15)
+  overlapMm?: number;    // explicit overlap under upper layers in mm, e.g. 0.6
+  shorteningEnabled?: boolean; // enable multi-level shortening on tight curves/holes
+  fractionalSpacing?: number;  // 0.0 (outer) to 1.0 (inner), default 0.35
   underlay: boolean;
 }
 
@@ -44,6 +52,8 @@ export interface VectorObject {
   geometry: PolygonShape; // For polyline, outer holds points, holes is []
   fillColor: string;
   strokeColor?: string;
+  role?: ObjectRole;
+  overlapApplied?: boolean;
   stitchOverride?: Partial<LayerStitchConfig>;
 }
 
@@ -78,7 +88,17 @@ export interface DigitizingGlobalConfig {
   targetHeightMm?: number;
   defaultStyle: StitchStyle;
   fullnessMm: number;
+  fabricPreset?: FabricPreset;
 }
+
+export const FABRIC_PRESET_DEFAULTS: Record<
+  FabricPreset,
+  { pullCompMm: number; pushCompMm: number; overlapMm: number }
+> = {
+  standard: { pullCompMm: 0.4, pushCompMm: -0.1, overlapMm: 0.6 },
+  stretch: { pullCompMm: 0.8, pushCompMm: -0.15, overlapMm: 0.9 },
+  heavy: { pullCompMm: 0.5, pushCompMm: -0.1, overlapMm: 0.7 },
+};
 
 export type EditorTool =
   | "select"

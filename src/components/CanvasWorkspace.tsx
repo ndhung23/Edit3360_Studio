@@ -654,21 +654,21 @@ export default function CanvasWorkspace({
     darkFabric,
   ]);
 
-  // Mouse handlers
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const mm = screenToMm(e.clientX, e.clientY);
+  // Unified pointer handlers (mouse + single-finger touch)
+  const handlePointerDown = (clientX: number, clientY: number, button: number, shiftKey: boolean) => {
+    const mm = screenToMm(clientX, clientY);
 
     // Middle click, pan tool, or Space + left click
-    if (e.button === 1 || tool === "pan" || (e.button === 0 && isSpacePressed)) {
+    if (button === 1 || tool === "pan" || (button === 0 && isSpacePressed)) {
       emptyPanClickRef.current = false;
       panMovedRef.current = false;
       setIsPanning(true);
-      setPanStartScreen({ x: e.clientX, y: e.clientY });
+      setPanStartScreen({ x: clientX, y: clientY });
       setPanStartOffset({ ...pan });
       return;
     }
 
-    if (e.button !== 0) return;
+    if (button !== 0) return;
 
     if (tool === "draw_polygon" || tool === "draw_polyline") {
       if (
@@ -753,7 +753,7 @@ export default function CanvasWorkspace({
 
     if (hitObj) {
       let nextSelection = selectedObjectIds;
-      if (e.shiftKey) {
+      if (shiftKey) {
         nextSelection = selectedObjectIds.includes(hitObj.id)
           ? selectedObjectIds.filter((id) => id !== hitObj.id)
           : [...selectedObjectIds, hitObj.id];
@@ -777,13 +777,13 @@ export default function CanvasWorkspace({
         }
         setMoveOriginalGeoms(snap);
       }
-    } else if (!e.shiftKey) {
+    } else if (!shiftKey) {
       // Left-click & drag on empty canvas pans the view; plain click deselects
       if (tool === "select") {
         emptyPanClickRef.current = true;
         panMovedRef.current = false;
         setIsPanning(true);
-        setPanStartScreen({ x: e.clientX, y: e.clientY });
+        setPanStartScreen({ x: clientX, y: clientY });
         setPanStartOffset({ ...pan });
       } else {
         onSelectObjects([]);
@@ -792,13 +792,13 @@ export default function CanvasWorkspace({
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const mm = screenToMm(e.clientX, e.clientY);
+  const handlePointerMove = (clientX: number, clientY: number) => {
+    const mm = screenToMm(clientX, clientY);
     setCursorMm(mm);
 
     if (isPanning) {
-      const dx = e.clientX - panStartScreen.x;
-      const dy = e.clientY - panStartScreen.y;
+      const dx = clientX - panStartScreen.x;
+      const dy = clientY - panStartScreen.y;
       if (Math.hypot(dx, dy) > 3) {
         panMovedRef.current = true;
       }
@@ -989,12 +989,23 @@ export default function CanvasWorkspace({
       <div ref={containerRef} className="relative flex-1 overflow-hidden">
         <canvas
           ref={canvasRef}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
+          onMouseDown={(e) => handlePointerDown(e.clientX, e.clientY, e.button, e.shiftKey)}
+          onMouseMove={(e) => handlePointerMove(e.clientX, e.clientY)}
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseUp}
+          onTouchStart={(e) => {
+            if (e.touches.length === 1) {
+              handlePointerDown(e.touches[0].clientX, e.touches[0].clientY, 0, false);
+            }
+          }}
+          onTouchMove={(e) => {
+            if (e.touches.length === 1) {
+              handlePointerMove(e.touches[0].clientX, e.touches[0].clientY);
+            }
+          }}
+          onTouchEnd={handleMouseUp}
           onDoubleClick={finishDraftShape}
-          className={`w-full h-full block ${
+          className={`w-full h-full block touch-none ${
             tool === "pan" || isPanning || isSpacePressed
               ? "cursor-grab active:cursor-grabbing"
               : tool === "select"

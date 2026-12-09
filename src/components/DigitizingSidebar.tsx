@@ -5,6 +5,7 @@ import { Upload, Sparkles, Scissors, Layers as LayersIcon } from "lucide-react";
 import type {
   ClipperBooleanOp,
   DigitizingGlobalConfig,
+  FabricPreset,
   StitchStyle,
 } from "@/types/embroidery";
 
@@ -86,10 +87,10 @@ export default function DigitizingSidebar({
     { id: "tatami", title: t.styles.tatamiTitle, desc: t.styles.tatamiDesc },
   ];
 
-  const fullnessPresets = [
-    { label: t.fullnessPresets.light, val: 0.4 },
-    { label: t.fullnessPresets.standard, val: 1.0 },
-    { label: t.fullnessPresets.stretch, val: 1.4 },
+  const fullnessPresets: { label: string; val: number; preset: FabricPreset }[] = [
+    { label: t.fullnessPresets.light, val: 0.4, preset: "standard" },
+    { label: t.fullnessPresets.standard, val: 1.0, preset: "heavy" },
+    { label: t.fullnessPresets.stretch, val: 1.4, preset: "stretch" },
   ];
 
   const handleDrop = (e: React.DragEvent) => {
@@ -99,7 +100,7 @@ export default function DigitizingSidebar({
   };
 
   return (
-    <aside className="w-80 bg-white border-r border-slate-200 flex flex-col h-full overflow-y-auto shrink-0">
+    <aside className="w-full md:w-80 bg-white md:border-r border-slate-200 flex flex-col h-full overflow-y-auto shrink-0">
       <div className="p-4 space-y-5">
         {/* 1. Import Artwork */}
         <section>
@@ -256,7 +257,11 @@ export default function DigitizingSidebar({
                 <button
                   key={f.val}
                   onClick={() =>
-                    onConfigChange({ ...config, fullnessMm: f.val })
+                    onConfigChange({
+                      ...config,
+                      fullnessMm: f.val,
+                      fabricPreset: f.preset,
+                    })
                   }
                   className={`text-[11px] py-1.5 px-1.5 rounded-lg border font-medium ${
                     active
