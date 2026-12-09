@@ -26,9 +26,9 @@ if not exist "node_modules" (
 echo [INFO] Starting StitchCraft Studio at http://localhost:3000 ...
 start "" cmd /c "timeout /t 3 /nobreak >nul & start http://localhost:3000"
 
+:server_loop
 call npm run dev
-if errorlevel 1 (
-    echo [ERROR] Server exited with an error.
-    pause
-    exit /b 1
-)
+echo.
+echo [INFO] Dev server stopped/restarting in 2s... (Ctrl+C to quit)
+timeout /t 2 /nobreak >nul
+goto server_loop

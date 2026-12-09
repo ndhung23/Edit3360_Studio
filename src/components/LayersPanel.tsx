@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Eye,
   EyeOff,
@@ -21,6 +21,9 @@ interface LayersPanelProps {
   objects: VectorObject[];
   selectedObjectIds: string[];
   activeLayerId: string;
+  threadThicknessMm: number;
+  onThreadThicknessChange: (mm: number) => void;
+  onApplyBlockColor: (layerId: string, hex: string) => void;
   onSelectLayer: (layerId: string) => void;
   onAddLayer: () => void;
   onUpdateLayer: (layer: Layer) => void;
@@ -49,6 +52,9 @@ export default function LayersPanel({
   objects,
   selectedObjectIds,
   activeLayerId,
+  threadThicknessMm,
+  onThreadThicknessChange,
+  onApplyBlockColor,
   onSelectLayer,
   onAddLayer,
   onUpdateLayer,
@@ -58,6 +64,24 @@ export default function LayersPanel({
   onExtractHole,
 }: LayersPanelProps) {
   const sortedLayers = [...layers].sort((a, b) => a.order - b.order);
+  const [draftColors, setDraftColors] = useState<Record<string, string>>({});
+  const [showColorBlocks, setShowColorBlocks] = useState(true);
+
+  useEffect(() => {
+    setDraftColors((prev) => {
+      const next: Record<string, string> = {};
+      for (const l of layers) {
+        next[l.id] = prev[l.id] ?? l.threadColor.hex;
+      }
+      return next;
+    });
+  }, [layers]);
+
+  const normalizeHex = (val: string, fallback: string) => {
+    const trimmed = val.trim();
+    const withHash = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+    return /^#[0-9a-fA-F]{6}$/.test(withHash) ? withHash.toLowerCase() : fallback;
+  };
   const activeLayer = layers.find((l) => l.id === activeLayerId);
   const selectedObj =
     selectedObjectIds.length === 1
@@ -78,6 +102,105 @@ export default function LayersPanel({
         >
           <Plus className="w-3.5 h-3.5" /> {t.add}
         </button>
+      </div>
+
+      {/* Thread Thickness & Color Blocks */}
+      <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/80 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-slate-700 shrink-0">
+            Thread thickness
+          </span>
+          <input
+            type="range"
+            min={0.2}
+            max={0.8}
+            step={0.02}
+            value={threadThicknessMm}
+            onChange={(e) => onThreadThicknessChange(Number(e.target.value))}
+            className="flex-1 accent-blue-600 h-1.5 cursor-pointer"
+          />
+          <span className="text-[10px] font-mono text-slate-500 w-11 text-right">
+            {threadThicknessMm.toFixed(2)}mm
+          </span>
+        </div>
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowColorBlocks((v) => !v)}
+            className="w-full flex items-center justify-between text-left"
+          >
+            <div>
+              <div className="text-xs font-semibold text-slate-800">
+                Color blocks
+              </div>
+              <div className="text-[10px] text-slate-500">
+                Pick a color for each block.
+              </div>
+            </div>
+            <span className="text-[10px] text-blue-600 font-medium">
+              {showColorBlocks ? "Thu gọn" : "Mở"}
+            </span>
+          </button>
+
+          {showColorBlocks && (
+            <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-slate-200 bg-white divide-y divide-slate-100">
+              {sortedLayers.map((layer, idx) => {
+                const draft = draftColors[layer.id] ?? layer.threadColor.hex;
+                const validPickerHex = normalizeHex(draft, layer.threadColor.hex);
+                return (
+                  <div key={layer.id} className="p-2 space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-medium text-slate-700 w-14 shrink-0">
+                        Block {idx + 1}
+                      </span>
+                      <input
+                        type="color"
+                        value={validPickerHex}
+                        onChange={(e) =>
+                          setDraftColors((prev) => ({
+                            ...prev,
+                            [layer.id]: e.target.value,
+                          }))
+                        }
+                        className="w-8 h-6 rounded border border-slate-200 cursor-pointer bg-transparent p-0 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        value={draft}
+                        onChange={(e) =>
+                          setDraftColors((prev) => ({
+                            ...prev,
+                            [layer.id]: e.target.value,
+                          }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            const finalHex = normalizeHex(draft, layer.threadColor.hex);
+                            setDraftColors((prev) => ({ ...prev, [layer.id]: finalHex }));
+                            onApplyBlockColor(layer.id, finalHex);
+                          }
+                        }}
+                        className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono border border-slate-200 rounded-md bg-slate-50 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const finalHex = normalizeHex(draft, layer.threadColor.hex);
+                        setDraftColors((prev) => ({ ...prev, [layer.id]: finalHex }));
+                        onApplyBlockColor(layer.id, finalHex);
+                      }}
+                      className="px-2.5 py-0.5 text-[11px] font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Thread Palette Quick Swatches */}

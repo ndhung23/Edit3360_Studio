@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import type {
   DigitizedDesign,
   EditorTool,
@@ -27,6 +27,7 @@ interface CanvasWorkspaceProps {
   viewMode: ViewMode;
   targetWidthMm: number;
   targetHeightMm?: number;
+  threadThicknessMm?: number;
   digitizedDesign: DigitizedDesign | null;
   previewImageUrl: string | null;
   onSelectObjects: (ids: string[]) => void;
@@ -78,6 +79,7 @@ export default function CanvasWorkspace({
   viewMode,
   targetWidthMm,
   targetHeightMm,
+  threadThicknessMm = 0.36,
   digitizedDesign,
   previewImageUrl,
   onSelectObjects,
@@ -89,11 +91,14 @@ export default function CanvasWorkspace({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bgImgRef = useRef<HTMLImageElement | null>(null);
+  const cursorMmRef = useRef<Point2D>({ x: 0, y: 0 });
+  const cursorLabelRef = useRef<HTMLSpanElement>(null);
 
   const [zoomPct, setZoomPct] = useState(100);
   const [pan, setPan] = useState<Point2D>({ x: 0, y: 0 });
-  const [cursorMm, setCursorMm] = useState<Point2D>({ x: 0, y: 0 });
+  const [draftCursorMm, setDraftCursorMm] = useState<Point2D | null>(null);
   const [darkFabric, setDarkFabric] = useState(true);
+  const [containerSize, setContainerSize] = useState({ w: 0, h: 0 });
 
   // Drawing / dragging state
   const [draftPoints, setDraftPoints] = useState<Point2D[]>([]);
@@ -116,6 +121,69 @@ export default function CanvasWorkspace({
   const [isDraggingNode, setIsDraggingNode] = useState(false);
 
   const pxPerMm = BASE_PX_PER_MM * (zoomPct / 100);
+
+  // Observe container resize once instead of reallocating canvas on every render
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const updateSize = () => {
+      const rect = container.getBoundingClientRect();
+      setContainerSize((prev) =>
+        Math.abs(prev.w - rect.width) < 0.5 && Math.abs(prev.h - rect.height) < 0.5
+          ? prev
+          : { w: rect.width, h: rect.height }
+      );
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, []);
+
+  // Pre-compile mm-space Path2D batches per layer whenever digitizedDesign changes
+  const compiledLayers = useMemo(() => {
+    if (!digitizedDesign) return [];
+    return digitizedDesign.layers.map((layer) => {
+      const stitches = layer.stitches;
+      const stitchPath = new Path2D();
+      const highlightPath = new Path2D();
+      const jumpPath = new Path2D();
+      const needleDots: Point2D[] = [];
+
+      for (let i = 1; i < stitches.length; i++) {
+        const prev = stitches[i - 1];
+        const curr = stitches[i];
+        if (curr.type === "jump" || curr.type === "trim") {
+          jumpPath.moveTo(prev.x, prev.y);
+          jumpPath.lineTo(curr.x, curr.y);
+          continue;
+        }
+        stitchPath.moveTo(prev.x, prev.y);
+        stitchPath.lineTo(curr.x, curr.y);
+
+        // Middle 54% of stitch for cylindrical 3D specular highlight
+        const mx0 = prev.x + (curr.x - prev.x) * 0.23;
+        const my0 = prev.y + (curr.y - prev.y) * 0.23;
+        const mx1 = prev.x + (curr.x - prev.x) * 0.77;
+        const my1 = prev.y + (curr.y - prev.y) * 0.77;
+        highlightPath.moveTo(mx0, my0);
+        highlightPath.lineTo(mx1, my1);
+
+        needleDots.push(curr);
+      }
+
+      return {
+        colorHex: layer.colorHex,
+        bodyColor: shadeHexColor(layer.colorHex, -18),
+        brightColor: shadeHexColor(layer.colorHex, 34),
+        stitchPath,
+        highlightPath,
+        jumpPath,
+        needleDots,
+        hasStitches: stitches.length >= 2,
+      };
+    });
+  }, [digitizedDesign]);
 
   // Load background preview image when URL changes
   useEffect(() => {
@@ -263,377 +331,367 @@ export default function CanvasWorkspace({
     setDraftPoints([]);
   };
 
-  // Render Canvas loop
+  // Render Canvas loop (throttled to animation frames)
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
 
-    const dpr = window.devicePixelRatio || 1;
-    const rect = container.getBoundingClientRect();
-    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    const w = rect.width;
-    const h = rect.height;
-
-    const isDark3D = viewMode === "3d_trueview" && darkFabric;
-
-    // Background
-    ctx.fillStyle = isDark3D ? "#1c1f24" : "#f1f5f9";
-    ctx.fillRect(0, 0, w, h);
-
-    // Subtle diagonal twill fabric weave in Dark 3D TrueView
-    if (isDark3D) {
-      ctx.save();
-      ctx.strokeStyle = "rgba(255,255,255,0.028)";
-      ctx.lineWidth = 1;
-      const step = 6;
-      for (let d = -h; d < w + h; d += step) {
-        ctx.beginPath();
-        ctx.moveTo(d, 0);
-        ctx.lineTo(d - h * 0.5, h);
-        ctx.stroke();
+    const rafId = requestAnimationFrame(() => {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = container.getBoundingClientRect();
+      const targetW = Math.max(1, Math.floor(rect.width * dpr));
+      const targetH = Math.max(1, Math.floor(rect.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
-      ctx.restore();
-    }
 
-    const originX = w / 2 + pan.x;
-    const originY = h / 2 + pan.y;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-    ctx.translate(originX, originY);
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const w = rect.width;
+      const h = rect.height;
 
-    // Draw subtle mm grid (10mm major, 2mm minor when zoomed)
-    const gridStepMm = zoomPct >= 150 ? 5 : 10;
-    const minMmX = Math.floor((-originX) / pxPerMm / gridStepMm) * gridStepMm;
-    const maxMmX = Math.ceil((w - originX) / pxPerMm / gridStepMm) * gridStepMm;
-    const minMmY = Math.floor((-originY) / pxPerMm / gridStepMm) * gridStepMm;
-    const maxMmY = Math.ceil((h - originY) / pxPerMm / gridStepMm) * gridStepMm;
+      const isDark3D = viewMode === "3d_trueview" && darkFabric;
+      const isLight3D = viewMode === "3d_trueview" && !darkFabric;
 
-    ctx.lineWidth = 1;
-    for (let gx = minMmX; gx <= maxMmX; gx += gridStepMm) {
-      ctx.strokeStyle = isDark3D
-        ? gx === 0
-          ? "rgba(255,255,255,0.14)"
-          : "rgba(255,255,255,0.04)"
-        : gx === 0
-        ? "#cbd5e1"
-        : "#e2e8f0";
-      ctx.beginPath();
-      ctx.moveTo(gx * pxPerMm, minMmY * pxPerMm);
-      ctx.lineTo(gx * pxPerMm, maxMmY * pxPerMm);
-      ctx.stroke();
-    }
-    for (let gy = minMmY; gy <= maxMmY; gy += gridStepMm) {
-      ctx.strokeStyle = isDark3D
-        ? gy === 0
-          ? "rgba(255,255,255,0.14)"
-          : "rgba(255,255,255,0.04)"
-        : gy === 0
-        ? "#cbd5e1"
-        : "#e2e8f0";
-      ctx.beginPath();
-      ctx.moveTo(minMmX * pxPerMm, gy * pxPerMm);
-      ctx.lineTo(maxMmX * pxPerMm, gy * pxPerMm);
-      ctx.stroke();
-    }
+      // Background (use Wilcom-style neutral gray #dde1e7 in Light 3D so white & black threads both pop)
+      ctx.fillStyle = isDark3D ? "#1c1f24" : isLight3D ? "#dde1e7" : "#f1f5f9";
+      ctx.fillRect(0, 0, w, h);
 
-    // Target Hoop / Size boundary
-    const hoopW = targetWidthMm;
-    const hoopH = targetHeightMm ?? targetWidthMm;
-    ctx.save();
-    ctx.strokeStyle = "#94a3b8";
-    ctx.setLineDash([6, 4]);
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(
-      (-hoopW / 2) * pxPerMm,
-      (-hoopH / 2) * pxPerMm,
-      hoopW * pxPerMm,
-      hoopH * pxPerMm
-    );
-    ctx.restore();
-
-    // Original Artwork Mode (or subtle ghost if needed)
-    if (viewMode === "original" && bgImgRef.current) {
-      const img = bgImgRef.current;
-      const aspect = img.height / img.width;
-      const drawW = targetWidthMm * pxPerMm;
-      const drawH = drawW * aspect;
-      ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
-    }
-
-    // Vector / Node View
-    if (viewMode === "vector") {
-      const layerMap = new Map(layers.map((l) => [l.id, l]));
-      const sortedObjs = [...objects].sort((a, b) => {
-        const la = layerMap.get(a.layerId)?.order ?? 0;
-        const lb = layerMap.get(b.layerId)?.order ?? 0;
-        return la - lb;
-      });
-
-      for (const obj of sortedObjs) {
-        const layer = layerMap.get(obj.layerId);
-        if (layer && !layer.visible) continue;
-
-        const color = layer?.threadColor.hex ?? obj.fillColor ?? "#2563eb";
-        const isSelected = selectedObjectIds.includes(obj.id);
-
+      // Subtle diagonal twill fabric weave in Dark 3D TrueView (batched in 1 path)
+      if (isDark3D) {
         ctx.save();
-        if (obj.type === "polyline") {
-          const pts = obj.geometry.outer;
-          if (pts.length >= 2) {
-            ctx.beginPath();
-            ctx.moveTo(pts[0].x * pxPerMm, pts[0].y * pxPerMm);
-            for (let i = 1; i < pts.length; i++) {
-              ctx.lineTo(pts[i].x * pxPerMm, pts[i].y * pxPerMm);
-            }
-            ctx.strokeStyle = color;
-            ctx.lineWidth = isSelected ? 3 : 2;
-            ctx.stroke();
-          }
-        } else {
-          ctx.beginPath();
-          const outer = obj.geometry.outer;
-          if (outer.length >= 3) {
-            ctx.moveTo(outer[0].x * pxPerMm, outer[0].y * pxPerMm);
-            for (let i = 1; i < outer.length; i++) {
-              ctx.lineTo(outer[i].x * pxPerMm, outer[i].y * pxPerMm);
-            }
-            ctx.closePath();
-          }
-          for (const hole of obj.geometry.holes) {
-            if (hole.length < 3) continue;
-            ctx.moveTo(hole[0].x * pxPerMm, hole[0].y * pxPerMm);
-            for (let i = 1; i < hole.length; i++) {
-              ctx.lineTo(hole[i].x * pxPerMm, hole[i].y * pxPerMm);
-            }
-            ctx.closePath();
-          }
-
-          ctx.fillStyle = color;
-          ctx.globalAlpha = 0.85;
-          ctx.fill("evenodd");
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = isSelected ? "#2563eb" : "#64748b88";
-          ctx.lineWidth = isSelected ? 2 : 0.9;
-          ctx.stroke();
-
-          // Draw per-region stitch direction arrow when selected
-          if (isSelected && outer.length >= 3) {
-            let cx = 0;
-            let cy = 0;
-            for (const p of outer) {
-              cx += p.x;
-              cy += p.y;
-            }
-            cx = (cx / outer.length) * pxPerMm;
-            cy = (cy / outer.length) * pxPerMm;
-            const angleDeg =
-              obj.stitchOverride?.angleDeg ?? layer?.stitchConfig.angleDeg ?? 45;
-            const rad = (angleDeg * Math.PI) / 180;
-            const len = 18;
-            const dx = Math.cos(rad) * len;
-            const dy = Math.sin(rad) * len;
-
-            ctx.save();
-            ctx.strokeStyle = "#ef4444";
-            ctx.fillStyle = "#ef4444";
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(cx - dx, cy - dy);
-            ctx.lineTo(cx + dx, cy + dy);
-            ctx.stroke();
-
-            // Arrowhead
-            const head = 6;
-            ctx.beginPath();
-            ctx.moveTo(cx + dx, cy + dy);
-            ctx.lineTo(
-              cx + dx - head * Math.cos(rad - 0.5),
-              cy + dy - head * Math.sin(rad - 0.5)
-            );
-            ctx.lineTo(
-              cx + dx - head * Math.cos(rad + 0.5),
-              cy + dy - head * Math.sin(rad + 0.5)
-            );
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
-          }
+        ctx.strokeStyle = "rgba(255,255,255,0.028)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const step = 6;
+        for (let d = -h; d < w + h; d += step) {
+          ctx.moveTo(d, 0);
+          ctx.lineTo(d - h * 0.5, h);
         }
-
-        // Draw Node Handles in node_edit mode
-        if (tool === "node_edit" && isSelected) {
-          const rings = [
-            { ringIdx: -1, pts: obj.geometry.outer },
-            ...obj.geometry.holes.map((h, idx) => ({ ringIdx: idx, pts: h })),
-          ];
-          for (const { ringIdx, pts } of rings) {
-            for (let pIdx = 0; pIdx < pts.length; pIdx++) {
-              const pt = pts[pIdx];
-              const isNodeSel =
-                selectedNode?.objectId === obj.id &&
-                selectedNode.ringIndex === ringIdx &&
-                selectedNode.pointIndex === pIdx;
-              ctx.fillStyle = isNodeSel ? "#ef4444" : "#ffffff";
-              ctx.strokeStyle = "#1d4ed8";
-              ctx.lineWidth = 1.5;
-              const size = isNodeSel ? 9 : 7;
-              ctx.fillRect(
-                pt.x * pxPerMm - size / 2,
-                pt.y * pxPerMm - size / 2,
-                size,
-                size
-              );
-              ctx.strokeRect(
-                pt.x * pxPerMm - size / 2,
-                pt.y * pxPerMm - size / 2,
-                size,
-                size
-              );
-            }
-          }
-        }
+        ctx.stroke();
         ctx.restore();
       }
-    }
 
-    // 2D Stitch View & 3D TrueView
-    if ((viewMode === "2d_stitch" || viewMode === "3d_trueview") && digitizedDesign) {
-      const is3D = viewMode === "3d_trueview";
-      const threadWidthPx = Math.max(1.4, 0.36 * pxPerMm);
+      const originX = w / 2 + pan.x;
+      const originY = h / 2 + pan.y;
 
-      for (const layer of digitizedDesign.layers) {
-        const stitches = layer.stitches;
-        if (stitches.length < 2) continue;
+      ctx.translate(originX, originY);
+
+      // Draw subtle mm grid (10mm major, 5mm minor when zoomed)
+      const gridStepMm = zoomPct >= 150 ? 5 : 10;
+      const minMmX = Math.floor((-originX) / pxPerMm / gridStepMm) * gridStepMm;
+      const maxMmX = Math.ceil((w - originX) / pxPerMm / gridStepMm) * gridStepMm;
+      const minMmY = Math.floor((-originY) / pxPerMm / gridStepMm) * gridStepMm;
+      const maxMmY = Math.ceil((h - originY) / pxPerMm / gridStepMm) * gridStepMm;
+
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = isDark3D ? "rgba(255,255,255,0.04)" : "#e2e8f0";
+      ctx.beginPath();
+      for (let gx = minMmX; gx <= maxMmX; gx += gridStepMm) {
+        if (gx === 0) continue;
+        ctx.moveTo(gx * pxPerMm, minMmY * pxPerMm);
+        ctx.lineTo(gx * pxPerMm, maxMmY * pxPerMm);
+      }
+      for (let gy = minMmY; gy <= maxMmY; gy += gridStepMm) {
+        if (gy === 0) continue;
+        ctx.moveTo(minMmX * pxPerMm, gy * pxPerMm);
+        ctx.lineTo(maxMmX * pxPerMm, gy * pxPerMm);
+      }
+      ctx.stroke();
+
+      // Origin axes
+      ctx.strokeStyle = isDark3D ? "rgba(255,255,255,0.14)" : "#cbd5e1";
+      ctx.beginPath();
+      ctx.moveTo(0, minMmY * pxPerMm);
+      ctx.lineTo(0, maxMmY * pxPerMm);
+      ctx.moveTo(minMmX * pxPerMm, 0);
+      ctx.lineTo(maxMmX * pxPerMm, 0);
+      ctx.stroke();
+
+      // Target Hoop / Size boundary
+      const hoopW = targetWidthMm;
+      const hoopH = targetHeightMm ?? targetWidthMm;
+      ctx.save();
+      ctx.strokeStyle = "#94a3b8";
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(
+        (-hoopW / 2) * pxPerMm,
+        (-hoopH / 2) * pxPerMm,
+        hoopW * pxPerMm,
+        hoopH * pxPerMm
+      );
+      ctx.restore();
+
+      // Original Artwork Mode
+      if (viewMode === "original" && bgImgRef.current) {
+        const img = bgImgRef.current;
+        const aspect = img.height / img.width;
+        const drawW = targetWidthMm * pxPerMm;
+        const drawH = drawW * aspect;
+        ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+      }
+
+      // Vector / Node View
+      if (viewMode === "vector") {
+        const layerMap = new Map(layers.map((l) => [l.id, l]));
+        const sortedObjs = [...objects].sort((a, b) => {
+          const la = layerMap.get(a.layerId)?.order ?? 0;
+          const lb = layerMap.get(b.layerId)?.order ?? 0;
+          return la - lb;
+        });
+
+        for (const obj of sortedObjs) {
+          const layer = layerMap.get(obj.layerId);
+          if (layer && !layer.visible) continue;
+
+          const color = layer?.threadColor.hex ?? obj.fillColor ?? "#2563eb";
+          const isSelected = selectedObjectIds.includes(obj.id);
+
+          ctx.save();
+          if (obj.type === "polyline") {
+            const pts = obj.geometry.outer;
+            if (pts.length >= 2) {
+              ctx.beginPath();
+              ctx.moveTo(pts[0].x * pxPerMm, pts[0].y * pxPerMm);
+              for (let i = 1; i < pts.length; i++) {
+                ctx.lineTo(pts[i].x * pxPerMm, pts[i].y * pxPerMm);
+              }
+              ctx.strokeStyle = color;
+              ctx.lineWidth = isSelected ? 3 : 2;
+              ctx.stroke();
+            }
+          } else {
+            ctx.beginPath();
+            const outer = obj.geometry.outer;
+            if (outer.length >= 3) {
+              ctx.moveTo(outer[0].x * pxPerMm, outer[0].y * pxPerMm);
+              for (let i = 1; i < outer.length; i++) {
+                ctx.lineTo(outer[i].x * pxPerMm, outer[i].y * pxPerMm);
+              }
+              ctx.closePath();
+            }
+            for (const hole of obj.geometry.holes) {
+              if (hole.length < 3) continue;
+              ctx.moveTo(hole[0].x * pxPerMm, hole[0].y * pxPerMm);
+              for (let i = 1; i < hole.length; i++) {
+                ctx.lineTo(hole[i].x * pxPerMm, hole[i].y * pxPerMm);
+              }
+              ctx.closePath();
+            }
+
+            ctx.fillStyle = color;
+            ctx.globalAlpha = 0.85;
+            ctx.fill("evenodd");
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = isSelected ? "#2563eb" : "#64748b88";
+            ctx.lineWidth = isSelected ? 2 : 0.9;
+            ctx.stroke();
+
+            // Draw per-region stitch direction arrow when selected
+            if (isSelected && outer.length >= 3) {
+              let cx = 0;
+              let cy = 0;
+              for (const p of outer) {
+                cx += p.x;
+                cy += p.y;
+              }
+              cx = (cx / outer.length) * pxPerMm;
+              cy = (cy / outer.length) * pxPerMm;
+              const angleDeg =
+                obj.stitchOverride?.angleDeg ?? layer?.stitchConfig.angleDeg ?? 45;
+              const rad = (angleDeg * Math.PI) / 180;
+              const len = 18;
+              const dx = Math.cos(rad) * len;
+              const dy = Math.sin(rad) * len;
+
+              ctx.save();
+              ctx.strokeStyle = "#ef4444";
+              ctx.fillStyle = "#ef4444";
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(cx - dx, cy - dy);
+              ctx.lineTo(cx + dx, cy + dy);
+              ctx.stroke();
+
+              const head = 6;
+              ctx.beginPath();
+              ctx.moveTo(cx + dx, cy + dy);
+              ctx.lineTo(
+                cx + dx - head * Math.cos(rad - 0.5),
+                cy + dy - head * Math.sin(rad - 0.5)
+              );
+              ctx.lineTo(
+                cx + dx - head * Math.cos(rad + 0.5),
+                cy + dy - head * Math.sin(rad + 0.5)
+              );
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
+            }
+          }
+
+          // Draw Node Handles in node_edit mode
+          if (tool === "node_edit" && isSelected) {
+            const rings = [
+              { ringIdx: -1, pts: obj.geometry.outer },
+              ...obj.geometry.holes.map((h, idx) => ({ ringIdx: idx, pts: h })),
+            ];
+            for (const { ringIdx, pts } of rings) {
+              for (let pIdx = 0; pIdx < pts.length; pIdx++) {
+                const pt = pts[pIdx];
+                const isNodeSel =
+                  selectedNode?.objectId === obj.id &&
+                  selectedNode.ringIndex === ringIdx &&
+                  selectedNode.pointIndex === pIdx;
+                ctx.fillStyle = isNodeSel ? "#ef4444" : "#ffffff";
+                ctx.strokeStyle = "#1d4ed8";
+                ctx.lineWidth = 1.5;
+                const size = isNodeSel ? 9 : 7;
+                ctx.fillRect(
+                  pt.x * pxPerMm - size / 2,
+                  pt.y * pxPerMm - size / 2,
+                  size,
+                  size
+                );
+                ctx.strokeRect(
+                  pt.x * pxPerMm - size / 2,
+                  pt.y * pxPerMm - size / 2,
+                  size,
+                  size
+                );
+              }
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      // 2D Stitch View & 3D TrueView (batched Path2D in mm-space -> 3 draw calls per layer)
+      if ((viewMode === "2d_stitch" || viewMode === "3d_trueview") && compiledLayers.length > 0) {
+        const is3D = viewMode === "3d_trueview";
+        const threadWidthPx = Math.max(1.2, threadThicknessMm * pxPerMm);
+        const line2DWidthPx = Math.max(0.8, (threadThicknessMm / 0.36) * 1.2);
 
         ctx.save();
+        ctx.scale(pxPerMm, pxPerMm);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
 
-        for (let i = 1; i < stitches.length; i++) {
-          const prev = stitches[i - 1];
-          const curr = stitches[i];
-          const x0 = prev.x * pxPerMm;
-          const y0 = prev.y * pxPerMm;
-          const x1 = curr.x * pxPerMm;
-          const y1 = curr.y * pxPerMm;
-
-          if (curr.type === "jump" || curr.type === "trim") {
-            if (!is3D) {
-              ctx.save();
-              ctx.strokeStyle = "#94a3b8";
-              ctx.lineWidth = 0.8;
-              ctx.setLineDash([3, 3]);
-              ctx.beginPath();
-              ctx.moveTo(x0, y0);
-              ctx.lineTo(x1, y1);
-              ctx.stroke();
-              ctx.restore();
-            }
-            continue;
-          }
+        for (const lc of compiledLayers) {
+          if (!lc.hasStitches) continue;
 
           if (is3D) {
-            const darkEnd = shadeHexColor(layer.colorHex, -48);
-            const brightMid = shadeHexColor(layer.colorHex, 32);
+            // 1. Drop shadow pass
+            ctx.save();
+            ctx.translate(0.5 / pxPerMm, 0.9 / pxPerMm);
+            ctx.strokeStyle = "rgba(0,0,0,0.38)";
+            ctx.lineWidth = (threadWidthPx + 0.9) / pxPerMm;
+            ctx.stroke(lc.stitchPath);
+            ctx.restore();
 
-            // Drop shadow under raised thread
-            ctx.strokeStyle = "rgba(0,0,0,0.42)";
-            ctx.lineWidth = threadWidthPx + 0.9;
-            ctx.beginPath();
-            ctx.moveTo(x0 + 0.5, y0 + 0.9);
-            ctx.lineTo(x1 + 0.5, y1 + 0.9);
-            ctx.stroke();
+            // 2. Thread body pass
+            ctx.strokeStyle = lc.bodyColor;
+            ctx.lineWidth = threadWidthPx / pxPerMm;
+            ctx.stroke(lc.stitchPath);
 
-            // Cylindrical longitudinal gradient (dark needle entry -> glossy center -> dark exit)
-            const grad = ctx.createLinearGradient(x0, y0, x1, y1);
-            grad.addColorStop(0, darkEnd);
-            grad.addColorStop(0.5, brightMid);
-            grad.addColorStop(1, darkEnd);
-
-            ctx.strokeStyle = grad;
-            ctx.lineWidth = threadWidthPx;
-            ctx.beginPath();
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x1, y1);
-            ctx.stroke();
+            // 3. Cylindrical specular highlight pass
+            ctx.strokeStyle = lc.brightColor;
+            ctx.lineWidth = Math.max(0.8, threadWidthPx * 0.46) / pxPerMm;
+            ctx.stroke(lc.highlightPath);
           } else {
-            ctx.strokeStyle = layer.colorHex;
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x1, y1);
-            ctx.stroke();
+            // Jumps/Trims (subtle low-opacity dashed guide)
+            ctx.save();
+            ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+            ctx.lineWidth = 0.6 / pxPerMm;
+            ctx.setLineDash([3 / pxPerMm, 3 / pxPerMm]);
+            ctx.stroke(lc.jumpPath);
+            ctx.restore();
 
-            if (zoomPct >= 150) {
-              ctx.fillStyle = "#0f172a";
-              ctx.fillRect(x1 - 1, y1 - 1, 2, 2);
+            // Stitches
+            ctx.strokeStyle = lc.colorHex;
+            ctx.lineWidth = line2DWidthPx / pxPerMm;
+            ctx.stroke(lc.stitchPath);
+
+            // Needle penetrations when zoomed in (>= 220%) with subtle opacity
+            if (zoomPct >= 220 && lc.needleDots.length > 0) {
+              const dotSize = 1.4 / pxPerMm;
+              const half = dotSize * 0.5;
+              ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
+              ctx.beginPath();
+              for (let i = 0; i < lc.needleDots.length; i++) {
+                const pt = lc.needleDots[i];
+                ctx.rect(pt.x - half, pt.y - half, dotSize, dotSize);
+              }
+              ctx.fill();
             }
           }
         }
         ctx.restore();
       }
-    }
 
-    // Draft polygon/polyline preview
-    if (draftPoints.length > 0) {
-      ctx.save();
-      ctx.strokeStyle = "#2563eb";
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.moveTo(draftPoints[0].x * pxPerMm, draftPoints[0].y * pxPerMm);
-      for (let i = 1; i < draftPoints.length; i++) {
-        ctx.lineTo(draftPoints[i].x * pxPerMm, draftPoints[i].y * pxPerMm);
-      }
-      ctx.lineTo(cursorMm.x * pxPerMm, cursorMm.y * pxPerMm);
-      ctx.stroke();
-
-      for (const p of draftPoints) {
-        ctx.fillStyle = "#2563eb";
+      // Draft polygon/polyline preview
+      if (draftPoints.length > 0) {
+        const cur = draftCursorMm ?? cursorMmRef.current;
+        ctx.save();
+        ctx.strokeStyle = "#2563eb";
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(p.x * pxPerMm, p.y * pxPerMm, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-
-    // Draft rect/ellipse preview
-    if (shapeDragStart && shapeDragCurrent) {
-      ctx.save();
-      ctx.strokeStyle = "#2563eb";
-      ctx.fillStyle = "rgba(37, 99, 235, 0.18)";
-      ctx.lineWidth = 1.5;
-      const x = shapeDragStart.x * pxPerMm;
-      const y = shapeDragStart.y * pxPerMm;
-      const rw = (shapeDragCurrent.x - shapeDragStart.x) * pxPerMm;
-      const rh = (shapeDragCurrent.y - shapeDragStart.y) * pxPerMm;
-      if (tool === "draw_rect") {
-        ctx.fillRect(x, y, rw, rh);
-        ctx.strokeRect(x, y, rw, rh);
-      } else if (tool === "draw_ellipse") {
-        ctx.beginPath();
-        ctx.ellipse(
-          x + rw / 2,
-          y + rh / 2,
-          Math.abs(rw / 2),
-          Math.abs(rh / 2),
-          0,
-          0,
-          Math.PI * 2
-        );
-        ctx.fill();
+        ctx.moveTo(draftPoints[0].x * pxPerMm, draftPoints[0].y * pxPerMm);
+        for (let i = 1; i < draftPoints.length; i++) {
+          ctx.lineTo(draftPoints[i].x * pxPerMm, draftPoints[i].y * pxPerMm);
+        }
+        ctx.lineTo(cur.x * pxPerMm, cur.y * pxPerMm);
         ctx.stroke();
-      }
-      ctx.restore();
-    }
 
-    ctx.restore();
+        for (const p of draftPoints) {
+          ctx.fillStyle = "#2563eb";
+          ctx.beginPath();
+          ctx.arc(p.x * pxPerMm, p.y * pxPerMm, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Draft rect/ellipse preview
+      if (shapeDragStart && shapeDragCurrent) {
+        ctx.save();
+        ctx.strokeStyle = "#2563eb";
+        ctx.fillStyle = "rgba(37, 99, 235, 0.18)";
+        ctx.lineWidth = 1.5;
+        const x = shapeDragStart.x * pxPerMm;
+        const y = shapeDragStart.y * pxPerMm;
+        const rw = (shapeDragCurrent.x - shapeDragStart.x) * pxPerMm;
+        const rh = (shapeDragCurrent.y - shapeDragStart.y) * pxPerMm;
+        if (tool === "draw_rect") {
+          ctx.fillRect(x, y, rw, rh);
+          ctx.strokeRect(x, y, rw, rh);
+        } else if (tool === "draw_ellipse") {
+          ctx.beginPath();
+          ctx.ellipse(
+            x + rw / 2,
+            y + rh / 2,
+            Math.abs(rw / 2),
+            Math.abs(rh / 2),
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      ctx.restore();
+    });
+
+    return () => cancelAnimationFrame(rafId);
   }, [
     layers,
     objects,
@@ -642,16 +700,18 @@ export default function CanvasWorkspace({
     viewMode,
     targetWidthMm,
     targetHeightMm,
-    digitizedDesign,
+    compiledLayers,
     zoomPct,
     pan,
     pxPerMm,
     draftPoints,
-    cursorMm,
+    draftCursorMm,
     shapeDragStart,
     shapeDragCurrent,
     selectedNode,
     darkFabric,
+    containerSize,
+    threadThicknessMm,
   ]);
 
   // Unified pointer handlers (mouse + single-finger touch)
@@ -794,7 +854,13 @@ export default function CanvasWorkspace({
 
   const handlePointerMove = (clientX: number, clientY: number) => {
     const mm = screenToMm(clientX, clientY);
-    setCursorMm(mm);
+    cursorMmRef.current = mm;
+    if (cursorLabelRef.current) {
+      cursorLabelRef.current.textContent = `X: ${mm.x.toFixed(1)}mm, Y: ${mm.y.toFixed(1)}mm`;
+    }
+    if (draftPoints.length > 0) {
+      setDraftCursorMm(mm);
+    }
 
     if (isPanning) {
       const dx = clientX - panStartScreen.x;
@@ -942,8 +1008,8 @@ export default function CanvasWorkspace({
             {t.hoop}: {targetWidthMm} × {targetHeightMm ?? targetWidthMm} mm
           </span>
           <span className="text-slate-300">|</span>
-          <span className="font-mono text-[11px] text-slate-500">
-            X: {cursorMm.x.toFixed(1)}mm, Y: {cursorMm.y.toFixed(1)}mm
+          <span ref={cursorLabelRef} className="font-mono text-[11px] text-slate-500">
+            X: 0.0mm, Y: 0.0mm
           </span>
         </div>
 

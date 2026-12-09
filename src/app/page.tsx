@@ -94,6 +94,7 @@ export default function StudioPage() {
   const [isAiOpen, setIsAiOpen] = useState(false);
   const [isAiRunning, setIsAiRunning] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [threadThicknessMm, setThreadThicknessMm] = useState(0.36);
   const [historyItems, setHistoryItems] = useState<DesignHistoryItem[]>([]);
   const [mobileTab, setMobileTab] = useState<"canvas" | "setup" | "layers">("canvas");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -425,7 +426,7 @@ export default function StudioPage() {
         body: JSON.stringify({
           layers,
           objects,
-          config,
+          config: { ...config, scaleToTarget: true },
           name: designName,
         }),
       });
@@ -947,6 +948,7 @@ export default function StudioPage() {
             viewMode={viewMode}
             targetWidthMm={config.targetWidthMm}
             targetHeightMm={config.targetHeightMm}
+            threadThicknessMm={threadThicknessMm}
             digitizedDesign={digitizedDesign}
             previewImageUrl={previewImageUrl}
             onSelectObjects={setSelectedObjectIds}
@@ -983,6 +985,30 @@ export default function StudioPage() {
             objects={objects}
             selectedObjectIds={selectedObjectIds}
             activeLayerId={activeLayerId}
+            threadThicknessMm={threadThicknessMm}
+            onThreadThicknessChange={setThreadThicknessMm}
+            onApplyBlockColor={(layerId, hex) => {
+              setLayers((prev) =>
+                prev.map((l) =>
+                  l.id === layerId
+                    ? { ...l, threadColor: { ...l.threadColor, hex, name: hex } }
+                    : l
+                )
+              );
+              setObjects((prev) =>
+                prev.map((o) => (o.layerId === layerId ? { ...o, fillColor: hex } : o))
+              );
+              setDigitizedDesign((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      layers: prev.layers.map((dl) =>
+                        dl.layerId === layerId ? { ...dl, colorHex: hex } : dl
+                      ),
+                    }
+                  : prev
+              );
+            }}
             onSelectLayer={setActiveLayerId}
             onAddLayer={handleAddLayer}
             onUpdateLayer={(updated) => {

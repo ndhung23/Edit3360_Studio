@@ -89,6 +89,7 @@ export interface DigitizingGlobalConfig {
   defaultStyle: StitchStyle;
   fullnessMm: number;
   fabricPreset?: FabricPreset;
+  scaleToTarget?: boolean;
 }
 
 export const FABRIC_PRESET_DEFAULTS: Record<

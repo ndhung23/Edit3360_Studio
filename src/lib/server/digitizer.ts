@@ -14,9 +14,9 @@ import {
 import {
   applyDirectionalPullPush,
   decomposePolygonWithAngles,
-  inflateShape,
   isPointInShape,
   polygonAreaMm2,
+  removeUnderlyingOverlaps,
   type DecomposedBlock,
 } from "@/lib/clipperService";
 
@@ -56,11 +56,21 @@ function polygonPerimeter(pts: Point2D[]): number {
 
 function resolveAutoStyle(shape: PolygonShape, requested: StitchStyle): StitchStyle {
   if (requested !== "auto") return requested;
-  const area = polygonAreaMm2(shape.outer);
-  const perim = polygonPerimeter(shape.outer);
+  let area = polygonAreaMm2(shape.outer);
+  let perim = polygonPerimeter(shape.outer);
+  for (const h of shape.holes) {
+    area -= polygonAreaMm2(h);
+    perim += polygonPerimeter(h);
+  }
+  area = Math.max(0, area);
   if (perim < 1e-3) return "tatami";
   const avgWidth = (2 * area) / perim;
-  return avgWidth <= 8.0 ? "satin" : "tatami";
+  const compactness = (4 * Math.PI * area) / (perim * perim);
+
+  // Compact blobs & medium/wide fills (bow lobes, hat brim, ovals, faces) must use Tatami
+  if (compactness >= 0.38 && avgWidth > 3.2) return "tatami";
+  if (area > 35 && avgWidth > 3.0) return "tatami";
+  return avgWidth <= 3.6 ? "satin" : "tatami";
 }
 
 function generateRunningPolyline(
@@ -115,6 +125,35 @@ function scanlineIntersections(shape: PolygonShape, y: number): number[] {
   return xs;
 }
 
+function generateTravelRun(from: Point2D, to: Point2D, stepMm = 2.5): StitchCommand[] {
+  const d = dist(from, to);
+  if (d < 0.2) return [];
+  const steps = Math.max(1, Math.ceil(d / stepMm));
+  const cmds: StitchCommand[] = [];
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    cmds.push({
+      x: from.x + (to.x - from.x) * t,
+      y: from.y + (to.y - from.y) * t,
+      type: "stitch",
+    });
+  }
+  return cmds;
+}
+
+function isSegmentInsideShape(a: Point2D, b: Point2D, shape: PolygonShape): boolean {
+  const d = dist(a, b);
+  if (d <= 0.3) return true;
+  const checks = Math.min(8, Math.max(3, Math.ceil(d / 2.0)));
+  for (let i = 1; i < checks; i++) {
+    const t = i / checks;
+    if (!isPointInShape({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, shape)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function generateTatamiFill(
   shape: PolygonShape,
   cfg: LayerStitchConfig
@@ -131,52 +170,169 @@ function generateTatamiFill(
 
   const spacing = Math.max(0.2, cfg.densityMm);
   const stitchLen = Math.max(1.0, cfg.stitchLengthMm);
-  const rawStitches: StitchCommand[] = [];
 
-  let rowIdx = 0;
-  let lastEnd: Point2D | null = null;
+  // 1. Collect scanline spans per row and group into 1-to-1 Monotone Sections
+  interface RowSpan {
+    y: number;
+    xL: number;
+    xR: number;
+  }
+  interface MonotoneSection {
+    rows: RowSpan[];
+    lastXL: number;
+    lastXR: number;
+    active: boolean;
+  }
+
+  const sections: MonotoneSection[] = [];
+  let activeSections: MonotoneSection[] = [];
 
   for (let y = minY + spacing * 0.5; y < maxY; y += spacing) {
     const xs = scanlineIntersections(rotated, y);
-    if (xs.length < 2) {
-      rowIdx++;
+    const curSpans: { xL: number; xR: number }[] = [];
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (xs[i + 1] - xs[i] > 0.25) {
+        curSpans.push({ xL: xs[i], xR: xs[i + 1] });
+      }
+    }
+
+    if (curSpans.length === 0) {
+      for (const sec of activeSections) sec.active = false;
+      activeSections = [];
       continue;
     }
 
-    const spans: [number, number][] = [];
-    for (let i = 0; i + 1 < xs.length; i += 2) {
-      if (xs[i + 1] - xs[i] > 0.25) {
-        spans.push([xs[i], xs[i + 1]]);
+    // Determine 1-to-1 overlap between activeSections and curSpans
+    const secMatches: number[][] = activeSections.map(() => []);
+    const spanMatches: number[][] = curSpans.map(() => []);
+
+    for (let si = 0; si < activeSections.length; si++) {
+      const sec = activeSections[si];
+      for (let ci = 0; ci < curSpans.length; ci++) {
+        const sp = curSpans[ci];
+        if (Math.min(sec.lastXR, sp.xR) > Math.max(sec.lastXL, sp.xL)) {
+          secMatches[si].push(ci);
+          spanMatches[ci].push(si);
+        }
       }
     }
 
-    const forward = rowIdx % 2 === 0;
-    if (!forward) spans.reverse();
+    const nextActive: MonotoneSection[] = [];
+    const matchedSpans = new Set<number>();
 
-    const phaseOffset = ((rowIdx % 3) / 3) * stitchLen;
-
-    for (const [xStartRaw, xEndRaw] of spans) {
-      const x0 = forward ? xStartRaw : xEndRaw;
-      const x1 = forward ? xEndRaw : xStartRaw;
-      const startPt = { x: x0, y };
-
-      if (!lastEnd) {
-        rawStitches.push({ ...startPt, type: "jump" });
-        rawStitches.push({ ...startPt, type: "stitch" });
-      } else {
-        const midPt = {
-          x: (lastEnd.x + startPt.x) * 0.5,
-          y: (lastEnd.y + startPt.y) * 0.5,
-        };
-        const crossesHoleOrOutside =
-          dist(lastEnd, startPt) > 2.0 || !isPointInShape(midPt, rotated);
-        if (crossesHoleOrOutside) {
-          rawStitches.push({ ...lastEnd, type: "trim" });
-          rawStitches.push({ ...startPt, type: "jump" });
+    for (let si = 0; si < activeSections.length; si++) {
+      const sec = activeSections[si];
+      if (secMatches[si].length === 1) {
+        const ci = secMatches[si][0];
+        if (spanMatches[ci].length === 1) {
+          const sp = curSpans[ci];
+          sec.rows.push({ y, xL: sp.xL, xR: sp.xR });
+          sec.lastXL = sp.xL;
+          sec.lastXR = sp.xR;
+          nextActive.push(sec);
+          matchedSpans.add(ci);
+          continue;
         }
+      }
+      sec.active = false;
+    }
+
+    for (let ci = 0; ci < curSpans.length; ci++) {
+      if (!matchedSpans.has(ci)) {
+        const sp = curSpans[ci];
+        const newSec: MonotoneSection = {
+          rows: [{ y, xL: sp.xL, xR: sp.xR }],
+          lastXL: sp.xL,
+          lastXR: sp.xR,
+          active: true,
+        };
+        sections.push(newSec);
+        nextActive.push(newSec);
+      }
+    }
+
+    activeSections = nextActive;
+  }
+
+  if (sections.length === 0) return [];
+
+  // 2. Sequence monotone sections by Nearest-Neighbor & sew with interior underpathing
+  const rawStitches: StitchCommand[] = [];
+  const remaining = [...sections];
+  let lastEnd: Point2D | null = null;
+
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestFlipV = false;
+    let bestD = Infinity;
+
+    if (lastEnd) {
+      for (let i = 0; i < remaining.length; i++) {
+        const rows = remaining[i].rows;
+        const firstRow = rows[0];
+        const lastRow = rows[rows.length - 1];
+        const dTop = Math.min(
+          dist(lastEnd, { x: firstRow.xL, y: firstRow.y }),
+          dist(lastEnd, { x: firstRow.xR, y: firstRow.y })
+        );
+        const dBot = Math.min(
+          dist(lastEnd, { x: lastRow.xL, y: lastRow.y }),
+          dist(lastEnd, { x: lastRow.xR, y: lastRow.y })
+        );
+        if (dTop < bestD) {
+          bestD = dTop;
+          bestIdx = i;
+          bestFlipV = false;
+        }
+        if (dBot < bestD) {
+          bestD = dBot;
+          bestIdx = i;
+          bestFlipV = true;
+        }
+      }
+    }
+
+    const sec = remaining.splice(bestIdx, 1)[0];
+    const orderedRows = bestFlipV ? [...sec.rows].reverse() : sec.rows;
+    if (orderedRows.length === 0) continue;
+
+    // Pick initial horizontal direction closest to lastEnd
+    const r0 = orderedRows[0];
+    let startForward: boolean = true;
+    if (lastEnd) {
+      startForward =
+        dist(lastEnd, { x: r0.xL, y: r0.y }) <= dist(lastEnd, { x: r0.xR, y: r0.y });
+    }
+
+    const firstStartPt = { x: startForward ? r0.xL : r0.xR, y: r0.y };
+    if (!lastEnd) {
+      rawStitches.push({ ...firstStartPt, type: "jump" });
+      rawStitches.push({ ...firstStartPt, type: "stitch" });
+    } else if (
+      dist(lastEnd, firstStartPt) <= 18.0 &&
+      isSegmentInsideShape(lastEnd, firstStartPt, rotated)
+    ) {
+      // Hidden interior underpath instead of jumping across the design
+      rawStitches.push(...generateTravelRun(lastEnd, firstStartPt, 2.5));
+    } else {
+      rawStitches.push({ ...lastEnd, type: "trim" });
+      rawStitches.push({ ...firstStartPt, type: "jump" });
+      rawStitches.push({ ...firstStartPt, type: "stitch" });
+    }
+
+    for (let rowIdx = 0; rowIdx < orderedRows.length; rowIdx++) {
+      const row = orderedRows[rowIdx];
+      const forward: boolean = rowIdx % 2 === 0 ? startForward : !startForward;
+      const x0: number = forward ? row.xL : row.xR;
+      const x1: number = forward ? row.xR : row.xL;
+      const startPt: Point2D = { x: x0, y: row.y };
+      const endPt: Point2D = { x: x1, y: row.y };
+
+      if (rowIdx > 0) {
         rawStitches.push({ ...startPt, type: "stitch" });
       }
 
+      const phaseOffset = ((rowIdx % 3) / 3) * stitchLen;
       const spanLen = Math.abs(x1 - x0);
       if (spanLen > stitchLen) {
         const dir = forward ? 1 : -1;
@@ -185,19 +341,16 @@ function generateTatamiFill(
         while (covered < spanLen - 0.5) {
           rawStitches.push({
             x: x0 + dir * covered,
-            y,
+            y: row.y,
             type: "stitch",
           });
           covered += stitchLen;
         }
       }
 
-      const endPt = { x: x1, y };
       rawStitches.push({ ...endPt, type: "stitch" });
       lastEnd = endPt;
     }
-
-    rowIdx++;
   }
 
   // Rotate back to world coordinates
@@ -207,20 +360,28 @@ function generateTatamiFill(
   });
 }
 
+interface BoundaryHit {
+  dist: number;
+  pt: Point2D;
+  ringIdx: number;
+  u: number; // edgeIdx + t in [0, ring.length)
+}
+
 /**
  * Casts a ray from `origin` along unit vector `dir` and returns the closest
- * positive intersection distance with any ring edge of `shape`.
+ * positive intersection hit (distance, point, ring index, and ring parameter).
  */
-function raycastShapeBoundary(
+function raycastShapeHit(
   origin: Point2D,
   dir: Point2D,
   shape: PolygonShape,
   maxDist: number
-): number | null {
-  let bestT = Infinity;
+): BoundaryHit | null {
+  let bestHit: BoundaryHit | null = null;
   const rings = [shape.outer, ...shape.holes];
 
-  for (const ring of rings) {
+  for (let ringIdx = 0; ringIdx < rings.length; ringIdx++) {
+    const ring = rings[ringIdx];
     const n = ring.length;
     if (n < 2) continue;
     for (let i = 0; i < n; i++) {
@@ -237,12 +398,102 @@ function raycastShapeBoundary(
       const u = (ox * dir.y - oy * dir.x) / denom;
 
       if (t >= 0 && t <= maxDist && u >= -1e-4 && u <= 1 + 1e-4) {
-        if (t < bestT) bestT = t;
+        if (!bestHit || t < bestHit.dist) {
+          const clampedU = Math.max(0, Math.min(1, u));
+          bestHit = {
+            dist: t,
+            pt: { x: origin.x + dir.x * t, y: origin.y + dir.y * t },
+            ringIdx,
+            u: i + clampedU,
+          };
+        }
       }
     }
   }
 
-  return bestT < Infinity ? bestT : null;
+  return bestHit;
+}
+
+function raycastShapeBoundary(
+  origin: Point2D,
+  dir: Point2D,
+  shape: PolygonShape,
+  maxDist: number
+): number | null {
+  return raycastShapeHit(origin, dir, shape, maxDist)?.dist ?? null;
+}
+
+function polylineLength(pts: Point2D[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+  return len;
+}
+
+function extractRingArc(ring: Point2D[], u0: number, u1: number): Point2D[] {
+  const n = ring.length;
+  if (n < 2) return [];
+  const evalU = (u: number): Point2D => {
+    const wrapped = ((u % n) + n) % n;
+    const idx = Math.floor(wrapped);
+    const frac = wrapped - idx;
+    const a = ring[idx];
+    const b = ring[(idx + 1) % n];
+    return { x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac };
+  };
+
+  const buildArc = (startU: number, endU: number, forward: boolean): Point2D[] => {
+    const pts: Point2D[] = [evalU(startU)];
+    const iStart = Math.floor(((startU % n) + n) % n);
+    const iEnd = Math.floor(((endU % n) + n) % n);
+    if (forward) {
+      let cur = (iStart + 1) % n;
+      let guard = 0;
+      const stop = (iEnd + 1) % n;
+      while (cur !== stop && guard++ < n) {
+        if (Math.abs(cur - startU) > 1e-4 && Math.abs(cur - endU) > 1e-4) {
+          pts.push(ring[cur]);
+        }
+        cur = (cur + 1) % n;
+      }
+    } else {
+      let cur = iStart;
+      let guard = 0;
+      while (cur !== iEnd && guard++ < n) {
+        if (Math.abs(cur - startU) > 1e-4 && Math.abs(cur - endU) > 1e-4) {
+          pts.push(ring[cur]);
+        }
+        cur = (cur - 1 + n) % n;
+      }
+    }
+    pts.push(evalU(endU));
+    return pts;
+  };
+
+  const fwd = buildArc(u0, u1, true);
+  const bwd = buildArc(u0, u1, false);
+  return polylineLength(fwd) <= polylineLength(bwd) ? fwd : bwd;
+}
+
+function samplePolylineAtFraction(pts: Point2D[], frac: number): Point2D {
+  if (pts.length === 0) return { x: 0, y: 0 };
+  if (pts.length === 1 || frac <= 0) return pts[0];
+  if (frac >= 1) return pts[pts.length - 1];
+  const total = polylineLength(pts);
+  if (total < 1e-6) return pts[0];
+  const target = frac * total;
+  let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = dist(pts[i - 1], pts[i]);
+    if (acc + seg >= target) {
+      const t = seg > 1e-6 ? (target - acc) / seg : 0;
+      return {
+        x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t,
+        y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t,
+      };
+    }
+    acc += seg;
+  }
+  return pts[pts.length - 1];
 }
 
 function generateSatinScanlineFallback(
@@ -297,7 +548,8 @@ function generateSatinScanlineFallback(
  */
 function generateSatinFill(
   shape: PolygonShape,
-  cfg: LayerStitchConfig
+  cfg: LayerStitchConfig,
+  includeCenterUnderlay = false
 ): StitchCommand[] {
   let minX = Infinity;
   let minY = Infinity;
@@ -315,10 +567,18 @@ function generateSatinFill(
   const maxSpan = Math.max(spanW, spanH);
   if (maxSpan < 0.3) return [];
 
-  // Grid resolution ~0.22mm, capped at 160x160 for speed
-  const cell = Math.max(0.22, maxSpan / 160);
-  const gw = Math.min(164, Math.ceil(spanW / cell) + 4);
-  const gh = Math.min(164, Math.ceil(spanH / cell) + 4);
+  // Small compact ovals/spots (eyes, nose) stitch cleanest as parallel Satin
+  const shapeArea = polygonAreaMm2(shape.outer);
+  const shapePerim = polygonPerimeter(shape.outer);
+  const compactness = shapePerim > 1e-3 ? (4 * Math.PI * shapeArea) / (shapePerim * shapePerim) : 0;
+  if (compactness >= 0.48 && maxSpan <= 7.5 && shape.holes.length === 0) {
+    return generateSatinScanlineFallback(shape, { ...cfg, angleDeg: 0 });
+  }
+
+  // Grid resolution ~0.18mm, capped at 420x420 so thin outlines (1.5mm) have 7+ cells across
+  const cell = Math.max(0.16, maxSpan / 420);
+  const gw = Math.min(424, Math.ceil(spanW / cell) + 4);
+  const gh = Math.min(424, Math.ceil(spanH / cell) + 4);
   const ox = minX - cell * 2;
   const oy = minY - cell * 2;
 
@@ -443,90 +703,181 @@ function generateSatinFill(
   }
 
   if (branches.length === 0) {
-    return generateSatinScanlineFallback(shape, cfg);
+    return generateTatamiFill(shape, cfg);
   }
 
+  // Prune 1-point spurs only so short outline segments are preserved
+  const mainBranches = branches.filter((b) => b.length >= 3);
+  const activeBranches = mainBranches.length > 0 ? mainBranches : branches;
+
   // Resample each branch at fine step and apply Fractional Spacing + Multi-Level Shortening
-  const spacing = Math.max(0.22, Math.min(0.45, cfg.densityMm));
+  const spacing = Math.max(0.22, Math.min(0.42, cfg.densityMm));
   const fineStep = spacing * 0.5;
-  const fracOffset = Math.max(0, Math.min(1, cfg.fractionalSpacing ?? 0.35));
+  const fracOffset = Math.max(0, Math.min(1, cfg.fractionalSpacing ?? 0.2));
   const useShortening = cfg.shorteningEnabled !== false;
   const stitches: StitchCommand[] = [];
   let lastPt: Point2D | null = null;
-  const maxRayDist = Math.max(10, maxSpan);
+  // Cap raycast to 14.0mm so rays never shoot across distant parts of a large polygon
+  const maxRayDist = 14.0;
+  let totalRays = 0;
+  let wideRays = 0;
 
-  for (const branch of branches) {
-    // Simple 3-point moving average to smooth staircase pixelation of skeleton
-    const smoothed: Point2D[] = branch.map((p, i) => {
-      if (i === 0 || i === branch.length - 1) return p;
-      return {
-        x: (branch[i - 1].x + p.x * 2 + branch[i + 1].x) / 4,
-        y: (branch[i - 1].y + p.y * 2 + branch[i + 1].y) / 4,
-      };
-    });
+  // Center-run underlay along smoothed skeleton spine for narrow Satin (< 3.2mm)
+  if (includeCenterUnderlay) {
+    for (const branch of activeBranches) {
+      if (branch.length >= 2) {
+        stitches.push(...generateRunningPolyline(branch, 2.5, false));
+        lastPt = branch[branch.length - 1];
+      }
+    }
+  }
 
-    // Walk along smoothed branch at `fineStep` intervals to build candidate rails
-    const candidates: { pA: Point2D; pB: Point2D; pt: Point2D; totalW: number }[] = [];
-    let accDist = 0;
+  for (const branch of activeBranches) {
+    // 6-pass moving average to eliminate staircase pixelation of skeleton normals on curves
+    let smoothed = branch;
+    for (let pass = 0; pass < 6; pass++) {
+      smoothed = smoothed.map((p, i) => {
+        if (i === 0 || i === smoothed.length - 1) return p;
+        return {
+          x: (smoothed[i - 1].x + p.x * 2 + smoothed[i + 1].x) / 4,
+          y: (smoothed[i - 1].y + p.y * 2 + smoothed[i + 1].y) / 4,
+        };
+      });
+    }
+
+    // Extend both open ends of the skeleton branch up to the polygon boundary so caps/joints never gap
+    if (smoothed.length >= 2) {
+      const s0 = smoothed[0];
+      const s1 = smoothed[Math.min(3, smoothed.length - 1)];
+      const lStart = dist(s0, s1);
+      if (lStart > 1e-4) {
+        const dirStart = { x: (s0.x - s1.x) / lStart, y: (s0.y - s1.y) / lStart };
+        const dEnd = raycastShapeBoundary(s0, dirStart, shape, 3.0);
+        if (dEnd !== null && dEnd > 0.25) {
+          smoothed = [
+            { x: s0.x + dirStart.x * Math.max(0, dEnd - 0.12), y: s0.y + dirStart.y * Math.max(0, dEnd - 0.12) },
+            ...smoothed,
+          ];
+        }
+      }
+      const e0 = smoothed[smoothed.length - 1];
+      const e1 = smoothed[Math.max(0, smoothed.length - 4)];
+      const lEnd = dist(e0, e1);
+      if (lEnd > 1e-4) {
+        const dirEnd = { x: (e0.x - e1.x) / lEnd, y: (e0.y - e1.y) / lEnd };
+        const dEnd = raycastShapeBoundary(e0, dirEnd, shape, 3.0);
+        if (dEnd !== null && dEnd > 0.25) {
+          smoothed = [
+            ...smoothed,
+            { x: e0.x + dirEnd.x * Math.max(0, dEnd - 0.12), y: e0.y + dirEnd.y * Math.max(0, dEnd - 0.12) },
+          ];
+        }
+      }
+    }
+
+    // Place perpendicular rungs along smoothed centerline every ~1.5mm (plus endpoints),
+    // then walk the actual vector boundary rails between consecutive rungs (Along::at_long).
+    const rungStep = 1.5;
+    interface SatinRung {
+      hitA: BoundaryHit;
+      hitB: BoundaryHit;
+      totalW: number;
+    }
+    const rungs: SatinRung[] = [];
+    const allRings = [shape.outer, ...shape.holes];
+    let accRung = rungStep; // force sample at i = 0
+
     for (let i = 0; i < smoothed.length - 1; i++) {
       const a = smoothed[i];
       const b = smoothed[i + 1];
       const segLen = dist(a, b);
       if (segLen < 1e-4) continue;
-      const tx = (b.x - a.x) / segLen;
-      const ty = (b.y - a.y) / segLen;
+      const wA = smoothed[Math.max(0, i - 2)];
+      const wB = smoothed[Math.min(smoothed.length - 1, i + 3)];
+      const chordLen = dist(wA, wB) || segLen;
+      const tx = chordLen > 1e-4 ? (wB.x - wA.x) / chordLen : (b.x - a.x) / segLen;
+      const ty = chordLen > 1e-4 ? (wB.y - wA.y) / chordLen : (b.y - a.y) / segLen;
       const normal = { x: -ty, y: tx };
 
-      let t = accDist === 0 ? 0 : fineStep - accDist;
-      while (t <= segLen) {
-        const pt = { x: a.x + tx * t, y: a.y + ty * t };
-        const dPos = raycastShapeBoundary(pt, normal, shape, maxRayDist);
-        const dNeg = raycastShapeBoundary(
-          pt,
-          { x: -normal.x, y: -normal.y },
-          shape,
-          maxRayDist
-        );
-        if (dPos !== null && dNeg !== null) {
-          const totalW = dPos + dNeg;
-          if (totalW >= 0.25 && totalW <= 40.0) {
-            candidates.push({
-              pt,
-              totalW,
-              pA: { x: pt.x + normal.x * dPos, y: pt.y + normal.y * dPos },
-              pB: { x: pt.x - normal.x * dNeg, y: pt.y - normal.y * dNeg },
-            });
+      const sampleAt = (tFrac: number) => {
+        const pt = { x: a.x + (b.x - a.x) * tFrac, y: a.y + (b.y - a.y) * tFrac };
+        const hitA = raycastShapeHit(pt, normal, shape, maxRayDist);
+        const hitB = raycastShapeHit(pt, { x: -normal.x, y: -normal.y }, shape, maxRayDist);
+        if (hitA && hitB) {
+          const totalW = hitA.dist + hitB.dist;
+          totalRays++;
+          if (totalW > 10.0) wideRays++;
+          if (totalW >= 0.25 && totalW <= 14.0) {
+            const prevW = rungs.length > 0 ? rungs[rungs.length - 1].totalW : totalW;
+            if (totalW <= 6.0 || totalW <= prevW * 2.5 + 1.0) {
+              rungs.push({ hitA, hitB, totalW });
+            }
           }
         }
-        t += fineStep;
+      };
+
+      let t = accRung >= rungStep ? 0 : rungStep - accRung;
+      while (t <= segLen) {
+        sampleAt(t / segLen);
+        t += rungStep;
       }
-      accDist = segLen - (t - fineStep);
-    }
-
-    if (candidates.length === 0) continue;
-
-    // Fractional Spacing selection along the curve
-    const selected: typeof candidates = [candidates[0]];
-    let lastSel = candidates[0];
-    for (let i = 1; i < candidates.length; i++) {
-      const cur = candidates[i];
-      const dA = dist(lastSel.pA, cur.pA);
-      const dB = dist(lastSel.pB, cur.pB);
-      const dOuter = Math.max(dA, dB);
-      const dInner = Math.min(dA, dB);
-      const dFrac = (1 - fracOffset) * dOuter + fracOffset * dInner;
-      if (dFrac >= spacing || i === candidates.length - 1) {
-        selected.push(cur);
-        lastSel = cur;
+      accRung = segLen - (t - rungStep);
+      if (i === smoothed.length - 2 && accRung > 0.35) {
+        sampleAt(1.0);
       }
     }
+
+    if (rungs.length < 2) continue;
+
+    // Walk actual boundary rails between consecutive rungs using Longer-Rail + Fractional Spacing
+    const selected: { pA: Point2D; pB: Point2D; totalW: number }[] = [];
+    for (let rIdx = 0; rIdx < rungs.length - 1; rIdx++) {
+      const r0 = rungs[rIdx];
+      const r1 = rungs[rIdx + 1];
+
+      let railA: Point2D[] = [r0.hitA.pt, r1.hitA.pt];
+      if (r0.hitA.ringIdx === r1.hitA.ringIdx) {
+        const arcA = extractRingArc(allRings[r0.hitA.ringIdx], r0.hitA.u, r1.hitA.u);
+        if (arcA.length >= 2 && polylineLength(arcA) <= dist(r0.hitA.pt, r1.hitA.pt) * 2.4 + 0.5) {
+          railA = arcA;
+        }
+      }
+
+      let railB: Point2D[] = [r0.hitB.pt, r1.hitB.pt];
+      if (r0.hitB.ringIdx === r1.hitB.ringIdx) {
+        const arcB = extractRingArc(allRings[r0.hitB.ringIdx], r0.hitB.u, r1.hitB.u);
+        if (arcB.length >= 2 && polylineLength(arcB) <= dist(r0.hitB.pt, r1.hitB.pt) * 2.4 + 0.5) {
+          railB = arcB;
+        }
+      }
+
+      const lenA = polylineLength(railA);
+      const lenB = polylineLength(railB);
+      const lenLong = Math.max(lenA, lenB);
+      const lenShort = Math.min(lenA, lenB);
+      const lenEff = (1 - fracOffset) * lenLong + fracOffset * lenShort;
+      const steps = Math.max(1, Math.round(lenEff / spacing));
+
+      const startS = rIdx === 0 ? 0 : 1;
+      for (let s = startS; s <= steps; s++) {
+        const frac = s / steps;
+        const pA = samplePolylineAtFraction(railA, frac);
+        const pB = samplePolylineAtFraction(railB, frac);
+        const totalW = dist(pA, pB);
+        if (totalW >= 0.25 && totalW <= 14.0) {
+          selected.push({ pA, pB, totalW });
+        }
+      }
+    }
+
+    if (selected.length === 0) continue;
 
     let prevA: Point2D | null = null;
     let prevB: Point2D | null = null;
     let shortCounter = 0;
 
     for (let sIdx = 0; sIdx < selected.length; sIdx++) {
-      const { pt, totalW } = selected[sIdx];
+      const { totalW } = selected[sIdx];
       let pA = selected[sIdx].pA;
       let pB = selected[sIdx].pB;
 
@@ -590,7 +941,10 @@ function generateSatinFill(
     }
   }
 
-  return stitches.length >= 4 ? stitches : generateSatinScanlineFallback(shape, cfg);
+  if (stitches.length < 4 || (totalRays > 8 && wideRays / totalRays > 0.4)) {
+    return generateTatamiFill(shape, cfg);
+  }
+  return stitches;
 }
 
 function shapeCentroid(shape: PolygonShape): Point2D {
@@ -605,20 +959,21 @@ function shapeCentroid(shape: PolygonShape): Point2D {
   return { x: sx / pts.length, y: sy / pts.length };
 }
 
-function generateTravelRun(from: Point2D, to: Point2D, stepMm = 2.5): StitchCommand[] {
-  const d = dist(from, to);
-  if (d < 0.2) return [];
-  const steps = Math.max(1, Math.ceil(d / stepMm));
-  const cmds: StitchCommand[] = [];
-  for (let s = 1; s <= steps; s++) {
-    const t = s / steps;
-    cmds.push({
-      x: from.x + (to.x - from.x) * t,
-      y: from.y + (to.y - from.y) * t,
-      type: "stitch",
-    });
-  }
-  return cmds;
+function scaleShape(
+  shape: PolygonShape,
+  cx: number,
+  cy: number,
+  sx: number,
+  sy: number
+): PolygonShape {
+  const mapPt = (p: Point2D): Point2D => ({
+    x: (p.x - cx) * sx + cx,
+    y: (p.y - cy) * sy + cy,
+  });
+  return {
+    outer: shape.outer.map(mapPt),
+    holes: shape.holes.map((h) => h.map(mapPt)),
+  };
 }
 
 export function digitizeDesign(
@@ -631,6 +986,37 @@ export function digitizeDesign(
     .filter((l) => l.visible)
     .sort((a, b) => a.order - b.order);
 
+  // Optional auto-scale to config.targetWidthMm when requested by UI
+  let workingObjects = objects;
+  if (config.scaleToTarget && config.targetWidthMm > 0 && objects.length > 0) {
+    const visibleLayerIds = new Set(sortedLayers.map((l) => l.id));
+    let bMinX = Infinity;
+    let bMinY = Infinity;
+    let bMaxX = -Infinity;
+    let bMaxY = -Infinity;
+    for (const o of objects) {
+      if (!visibleLayerIds.has(o.layerId)) continue;
+      for (const p of o.geometry.outer) {
+        if (p.x < bMinX) bMinX = p.x;
+        if (p.y < bMinY) bMinY = p.y;
+        if (p.x > bMaxX) bMaxX = p.x;
+        if (p.y > bMaxY) bMaxY = p.y;
+      }
+    }
+    const curW = bMaxX - bMinX;
+    const curH = bMaxY - bMinY;
+    if (curW > 0.5 && Math.abs(curW - config.targetWidthMm) / curW > 0.02) {
+      const sx = config.targetWidthMm / curW;
+      const sy = config.targetHeightMm && curH > 0.5 ? config.targetHeightMm / curH : sx;
+      const cx = (bMinX + bMaxX) * 0.5;
+      const cy = (bMinY + bMaxY) * 0.5;
+      workingObjects = objects.map((o) => ({
+        ...o,
+        geometry: scaleShape(o.geometry, cx, cy, sx, sy),
+      }));
+    }
+  }
+
   const digitizedLayers: DigitizedLayer[] = [];
   let totalStitches = 0;
 
@@ -639,9 +1025,21 @@ export function digitizeDesign(
   let maxX = -Infinity;
   let maxY = -Infinity;
 
-  for (const layer of sortedLayers) {
-    const layerObjs = objects.filter((o) => o.layerId === layer.id);
+  for (let layerIdx = 0; layerIdx < sortedLayers.length; layerIdx++) {
+    const layer = sortedLayers[layerIdx];
+    const layerObjs = workingObjects.filter((o) => o.layerId === layer.id);
     if (layerObjs.length === 0) continue;
+
+    // Collect upper-layer polygon shapes for Wilcom-style "Remove Underlying Stitching"
+    const upperShapes: PolygonShape[] = [];
+    for (let uIdx = layerIdx + 1; uIdx < sortedLayers.length; uIdx++) {
+      const uLayer = sortedLayers[uIdx];
+      for (const uo of workingObjects) {
+        if (uo.layerId === uLayer.id && uo.type === "polygon" && uo.role !== "border") {
+          upperShapes.push(uo.geometry);
+        }
+      }
+    }
 
     const layerStitches: StitchCommand[] = [];
     let lastLayerPt: Point2D | null = null;
@@ -715,10 +1113,24 @@ export function digitizeDesign(
         pushMm
       );
 
-      // In auto/satin mode, decompose T/X junction polygons (e.g. H, I, serifs) into clean blocks
-      const rawBlocks: DecomposedBlock[] = [];
+      // Wilcom "Remove Underlying Stitching": hollow out underlying fills beneath wide upper shapes
+      const trimmedShapes: PolygonShape[] = [];
       for (const cs of compensatedShapes) {
-        if (cfg.style === "auto" || cfg.style === "satin") {
+        if (upperShapes.length > 0 && obj.role !== "border") {
+          trimmedShapes.push(...removeUnderlyingOverlaps(cs, upperShapes, 0.55, 1.0));
+        } else {
+          trimmedShapes.push(cs);
+        }
+      }
+
+      // Only decompose genuine elongated Satin strokes/letters; keep compact ovals & Tatami intact
+      const rawBlocks: DecomposedBlock[] = [];
+      for (const cs of trimmedShapes) {
+        const preStyle = resolveAutoStyle(cs, cfg.style);
+        const csArea = polygonAreaMm2(cs.outer);
+        const csPerim = polygonPerimeter(cs.outer);
+        const csCompact = csPerim > 1e-3 ? (4 * Math.PI * csArea) / (csPerim * csPerim) : 0;
+        if (preStyle === "satin" && csCompact < 0.48) {
           rawBlocks.push(...decomposePolygonWithAngles(cs, 0.8, 0.45));
         } else {
           rawBlocks.push({ shape: cs });
@@ -764,9 +1176,14 @@ export function digitizeDesign(
             );
           }
         } else {
-          // Edge-walk underlay
-          if (blockCfg.underlay) {
-            const insetShapes = inflateShape(shape, -0.4);
+          const area = polygonAreaMm2(shape.outer);
+          const perim = polygonPerimeter(shape.outer);
+          const avgW = perim > 1e-3 ? (2 * area) / perim : 0;
+          const useCenterRun = effectiveStyle === "satin" && avgW < 3.2;
+
+          // Edge-walk underlay for Tatami and wider Satin (>= 3.2mm); Center-Run for narrow Satin
+          if (blockCfg.underlay && !useCenterRun) {
+            const insetShapes = applyDirectionalPullPush(shape, 0, -0.4, -0.4);
             for (const uShape of insetShapes) {
               blockStitches.push(
                 ...generateRunningPolyline(uShape.outer, 3.0, true)
@@ -775,7 +1192,9 @@ export function digitizeDesign(
           }
 
           if (effectiveStyle === "satin") {
-            blockStitches.push(...generateSatinFill(shape, blockCfg));
+            blockStitches.push(
+              ...generateSatinFill(shape, blockCfg, blockCfg.underlay && useCenterRun)
+            );
           } else {
             blockStitches.push(...generateTatamiFill(shape, blockCfg));
           }

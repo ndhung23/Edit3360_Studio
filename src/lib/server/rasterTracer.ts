@@ -46,50 +46,56 @@ function colorDistSq(a: RGB, b: RGB): number {
 }
 
 /**
- * Deterministic K-Means color quantization on foreground pixels.
+ * Deterministic K-Means color quantization on interior (non-anti-aliased) pixels,
+ * then assigns all foreground pixels to their nearest pure core centroid.
  */
-function quantizeColors(pixels: RGB[], k: number): { centroids: RGB[]; labels: Int32Array } {
-  const n = pixels.length;
+function quantizeCoreColors(
+  allFgPixels: RGB[],
+  interiorPixels: RGB[],
+  k: number
+): { centroids: RGB[]; labels: Int32Array } {
+  const sample = interiorPixels.length >= 20 ? interiorPixels : allFgPixels;
+  const sn = sample.length;
+  const n = allFgPixels.length;
   const labels = new Int32Array(n);
-  if (n === 0) return { centroids: [], labels };
+  if (n === 0 || sn === 0) return { centroids: [], labels };
 
-  const actualK = Math.min(k, n);
-  const centroids: RGB[] = [{ ...pixels[0] }];
+  const actualK = Math.min(k, sn);
+  const centroids: RGB[] = [{ ...sample[0] }];
 
-  // Farthest-first initialization for deterministic, well-separated palette
-  const minDist = new Float64Array(n).fill(Infinity);
+  // Farthest-first initialization on core interior pixels
+  const minDist = new Float64Array(sn).fill(Infinity);
   for (let c = 1; c < actualK; c++) {
     let farthestIdx = 0;
     let farthestDist = -1;
     const prev = centroids[c - 1];
-    for (let i = 0; i < n; i++) {
-      const d = colorDistSq(pixels[i], prev);
+    for (let i = 0; i < sn; i++) {
+      const d = colorDistSq(sample[i], prev);
       if (d < minDist[i]) minDist[i] = d;
       if (minDist[i] > farthestDist) {
         farthestDist = minDist[i];
         farthestIdx = i;
       }
     }
-    centroids.push({ ...pixels[farthestIdx] });
+    centroids.push({ ...sample[farthestIdx] });
   }
 
-  // 8 K-Means iterations
+  // 8 K-Means iterations on interior pixels only (prevents AA halo centroids)
   for (let iter = 0; iter < 8; iter++) {
     const sums = Array.from({ length: actualK }, () => ({ r: 0, g: 0, b: 0, count: 0 }));
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < sn; i++) {
       let bestC = 0;
       let bestD = Infinity;
       for (let c = 0; c < actualK; c++) {
-        const d = colorDistSq(pixels[i], centroids[c]);
+        const d = colorDistSq(sample[i], centroids[c]);
         if (d < bestD) {
           bestD = d;
           bestC = c;
         }
       }
-      labels[i] = bestC;
-      sums[bestC].r += pixels[i].r;
-      sums[bestC].g += pixels[i].g;
-      sums[bestC].b += pixels[i].b;
+      sums[bestC].r += sample[i].r;
+      sums[bestC].g += sample[i].g;
+      sums[bestC].b += sample[i].b;
       sums[bestC].count++;
     }
     for (let c = 0; c < actualK; c++) {
@@ -103,26 +109,58 @@ function quantizeColors(pixels: RGB[], k: number): { centroids: RGB[]; labels: I
     }
   }
 
-  // Merge very close centroids (< 28 RGB distance)
+  // Merge close centroids (< 36 RGB distance)
   const merged: RGB[] = [];
-  const remap = new Int32Array(actualK);
   for (let c = 0; c < actualK; c++) {
-    let found = -1;
-    for (let m = 0; m < merged.length; m++) {
-      if (colorDistSq(centroids[c], merged[m]) < 28 * 28) {
-        found = m;
-        break;
-      }
-    }
-    if (found >= 0) {
-      remap[c] = found;
-    } else {
-      remap[c] = merged.length;
+    const exists = merged.some((m) => colorDistSq(centroids[c], m) < 36 * 36);
+    if (!exists) {
       merged.push(centroids[c]);
     }
   }
+
+  // Assign every foreground pixel (including AA edge pixels) to nearest core centroid
   for (let i = 0; i < n; i++) {
-    labels[i] = remap[labels[i]];
+    let bestC = 0;
+    let bestD = Infinity;
+    for (let c = 0; c < merged.length; c++) {
+      const d = colorDistSq(allFgPixels[i], merged[c]);
+      if (d < bestD) {
+        bestD = d;
+        bestC = c;
+      }
+    }
+    labels[i] = bestC;
+  }
+
+  // Absorb tiny minority clusters (< 0.5% of foreground) into nearest major centroid
+  const counts = new Int32Array(merged.length);
+  for (let i = 0; i < n; i++) counts[labels[i]]++;
+  const minClusterPixels = Math.max(12, Math.floor(n * 0.005));
+  const majorIds = merged
+    .map((_, idx) => idx)
+    .filter((idx) => counts[idx] >= minClusterPixels);
+
+  if (majorIds.length > 0 && majorIds.length < merged.length) {
+    const remap = new Int32Array(merged.length);
+    for (let c = 0; c < merged.length; c++) {
+      if (counts[c] >= minClusterPixels) {
+        remap[c] = c;
+      } else {
+        let bestM = majorIds[0];
+        let bestD = Infinity;
+        for (const m of majorIds) {
+          const d = colorDistSq(merged[c], merged[m]);
+          if (d < bestD) {
+            bestD = d;
+            bestM = m;
+          }
+        }
+        remap[c] = bestM;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      labels[i] = remap[labels[i]];
+    }
   }
 
   return { centroids: merged, labels };
@@ -299,7 +337,7 @@ export async function traceRasterToVectors(
   const maxColors = Math.max(2, Math.min(15, options.maxColors ?? 8));
   const ignoreWhiteBg = options.ignoreWhiteBg ?? true;
   const simplifyEpsilonMm = options.simplifyEpsilonMm ?? 0.04;
-  const minAreaMm2 = options.minAreaMm2 ?? 0.12;
+  const minAreaMm2 = options.minAreaMm2 ?? 0.65;
   const overlapMm = options.overlapMm ?? 0.6;
 
   // Resize with Mitchell kernel (no Lanczos ringing) for crisp text & serifs
@@ -334,40 +372,134 @@ export async function traceRasterToVectors(
   }
   const hasAlphaBg = transparentCount > w * h * 0.02;
 
-  // Check if opaque image has white corners
+  // Check if opaque image has a uniform border/corner background (white, light gray, or solid backdrop)
   const cornerIdx = [0, w - 1, (h - 1) * w, h * w - 1];
-  const cornersAreWhite = cornerIdx.every((idx) => {
-    const r = data[idx * 4];
-    const g = data[idx * 4 + 1];
-    const b = data[idx * 4 + 2];
-    return r > 240 && g > 240 && b > 240;
-  });
-  const shouldIgnoreWhite = ignoreWhiteBg && !hasAlphaBg && cornersAreWhite;
+  const cornerColors = cornerIdx.map((idx) => ({
+    r: data[idx * 4],
+    g: data[idx * 4 + 1],
+    b: data[idx * 4 + 2],
+  }));
+  const bgRef = cornerColors[0];
+  const cornersMatch =
+    cornerColors.filter((c) => colorDistSq(c, bgRef) < 28 * 28).length >= 3;
 
-  // Collect foreground pixels
+  // Flood-fill exterior background from image borders so enclosed interior colors are preserved
+  const bgMask = new Uint8Array(w * h);
+  if (ignoreWhiteBg && !hasAlphaBg && cornersMatch) {
+    const queue = new Int32Array(w * h);
+    let head = 0;
+    let tail = 0;
+    const tryEnqueue = (x: number, y: number) => {
+      const idx = y * w + x;
+      if (bgMask[idx] === 1) return;
+      if (data[idx * 4 + 3] < 128) {
+        bgMask[idx] = 1;
+        queue[tail++] = idx;
+        return;
+      }
+      const px = { r: data[idx * 4], g: data[idx * 4 + 1], b: data[idx * 4 + 2] };
+      if (colorDistSq(px, bgRef) < 32 * 32) {
+        bgMask[idx] = 1;
+        queue[tail++] = idx;
+      }
+    };
+    for (let x = 0; x < w; x++) {
+      tryEnqueue(x, 0);
+      tryEnqueue(x, h - 1);
+    }
+    for (let y = 1; y < h - 1; y++) {
+      tryEnqueue(0, y);
+      tryEnqueue(w - 1, y);
+    }
+    while (head < tail) {
+      const idx = queue[head++];
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (x > 0) tryEnqueue(x - 1, y);
+      if (x < w - 1) tryEnqueue(x + 1, y);
+      if (y > 0) tryEnqueue(x, y - 1);
+      if (y < h - 1) tryEnqueue(x, y + 1);
+    }
+  }
+
+  // Collect foreground pixels & identify flat (non-anti-aliased) interior pixels
   const fgPixels: RGB[] = [];
+  const interiorPixels: RGB[] = [];
   const fgIndices: number[] = [];
 
-  for (let i = 0; i < w * h; i++) {
-    const r = data[i * 4];
-    const g = data[i * 4 + 1];
-    const b = data[i * 4 + 2];
-    const a = data[i * 4 + 3];
-    if (a < 128) continue;
-    if (shouldIgnoreWhite && r > 242 && g > 242 && b > 242) continue;
-    fgPixels.push({ r, g, b });
-    fgIndices.push(i);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const a = data[i * 4 + 3];
+      if (a < 128 || bgMask[i] === 1) continue;
+      const r = data[i * 4];
+      const g = data[i * 4 + 1];
+      const b = data[i * 4 + 2];
+      const rgb = { r, g, b };
+      fgPixels.push(rgb);
+      fgIndices.push(i);
+
+      // Check if pixel matches its 4-neighbors (flat interior vs anti-aliased edge)
+      if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
+        const n1 = (y * w + (x - 1)) * 4;
+        const n2 = (y * w + (x + 1)) * 4;
+        const n3 = ((y - 1) * w + x) * 4;
+        const n4 = ((y + 1) * w + x) * 4;
+        const flat =
+          colorDistSq(rgb, { r: data[n1], g: data[n1 + 1], b: data[n1 + 2] }) < 18 * 18 &&
+          colorDistSq(rgb, { r: data[n2], g: data[n2 + 1], b: data[n2 + 2] }) < 18 * 18 &&
+          colorDistSq(rgb, { r: data[n3], g: data[n3 + 1], b: data[n3 + 2] }) < 18 * 18 &&
+          colorDistSq(rgb, { r: data[n4], g: data[n4 + 1], b: data[n4 + 2] }) < 18 * 18;
+        if (flat) {
+          interiorPixels.push(rgb);
+        }
+      }
+    }
   }
 
   if (fgPixels.length === 0) {
     return { layers: [], objects: [], widthMm: targetWidthMm, heightMm, previewDataUrl };
   }
 
-  const { centroids, labels } = quantizeColors(fgPixels, maxColors);
+  const { centroids, labels } = quantizeCoreColors(fgPixels, interiorPixels, maxColors);
   const pixelCluster = new Int32Array(w * h).fill(-1);
   for (let i = 0; i < fgIndices.length; i++) {
     pixelCluster[fgIndices[i]] = labels[i];
   }
+
+  // 1-pass 3x3 despeckle on foreground cluster labels to remove 1px AA fringe noise
+  const cleanedCluster = new Int32Array(pixelCluster);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const idx = y * w + x;
+      const cur = pixelCluster[idx];
+      if (cur < 0) continue;
+      let sameCount = 0;
+      const votes = new Map<number, number>();
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nv = pixelCluster[(y + dy) * w + (x + dx)];
+          if (nv >= 0) {
+            if (nv === cur) sameCount++;
+            votes.set(nv, (votes.get(nv) ?? 0) + 1);
+          }
+        }
+      }
+      if (sameCount <= 1 && votes.size > 0) {
+        let bestLabel = cur;
+        let bestVotes = 0;
+        for (const [lbl, cnt] of votes.entries()) {
+          if (cnt > bestVotes) {
+            bestVotes = cnt;
+            bestLabel = lbl;
+          }
+        }
+        cleanedCluster[idx] = bestLabel;
+      }
+    }
+  }
+  pixelCluster.set(cleanedCluster);
 
   const ringPerimeterMm = (pts: Point2D[]): number => {
     if (pts.length < 2) return 0;
@@ -532,15 +664,15 @@ export async function traceRasterToVectors(
       order: layerOrder,
       threadColor: { hex: cluster.hex, name: cluster.hex },
       stitchConfig: {
-        style: cluster.role === "border" ? "satin" : "auto",
+        style: "auto",
         angleDeg: 45 + (layerOrder % 4) * 30,
-        densityMm: 0.4,
+        densityMm: cluster.role === "border" ? 0.34 : 0.38,
         stitchLengthMm: 3.8,
         pullCompMm: 0.4,
         pushCompMm: -0.1,
         overlapMm,
         shorteningEnabled: true,
-        fractionalSpacing: 0.35,
+        fractionalSpacing: 0.2,
         underlay: true,
       },
     });

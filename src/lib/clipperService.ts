@@ -431,6 +431,123 @@ function scanlineRingIntersections(shape: PolygonShape, y: number): number[] {
   return xs;
 }
 
+function splitAtSharpReflexCorners(
+  shape: PolygonShape,
+  minBlockAreaMm2: number,
+  seamOverlapMm: number
+): DecomposedBlock[] {
+  let outerPath0 = toPath64(shape.outer);
+  if (Clipper.area(outerPath0) < 0) outerPath0 = Clipper.reversePath(outerPath0);
+  const ord0 = fromPath64(outerPath0);
+  const sharpCorners: { pt: Point2D; bisector: Point2D }[] = [];
+
+  for (let i = 0; i < ord0.length; i++) {
+    const prev = ord0[(i - 1 + ord0.length) % ord0.length];
+    const curr = ord0[i];
+    const next = ord0[(i + 1) % ord0.length];
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 1.5 || l2 < 1.5) continue;
+    const cross = (v1x * v2y - v1y * v2x) / (l1 * l2);
+    if (cross < -0.55) {
+      const u1x = -v1x / l1;
+      const u1y = -v1y / l1;
+      const u2x = v2x / l2;
+      const u2y = v2y / l2;
+      let bx = -(u1x + u2x);
+      let by = -(u1y + u2y);
+      const bLen = Math.hypot(bx, by);
+      if (bLen > 1e-4) {
+        bx /= bLen;
+        by /= bLen;
+        sharpCorners.push({ pt: curr, bisector: { x: bx, y: by } });
+      }
+    }
+  }
+
+  if (sharpCorners.length === 0 || sharpCorners.length > 8) {
+    return [{ shape, suggestedAngleDeg: estimateDominantStrokeAngleDeg(shape) }];
+  }
+
+  const cornerSlots = new Paths64();
+  const rings = [shape.outer, ...shape.holes];
+  for (const sc of sharpCorners) {
+    let bestT = Infinity;
+    const probe = {
+      x: sc.pt.x + sc.bisector.x * 0.15,
+      y: sc.pt.y + sc.bisector.y * 0.15,
+    };
+    for (const ring of rings) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        const sx = b.x - a.x;
+        const sy = b.y - a.y;
+        const denom = sc.bisector.x * sy - sc.bisector.y * sx;
+        if (Math.abs(denom) < 1e-9) continue;
+        const ox = a.x - probe.x;
+        const oy = a.y - probe.y;
+        const t = (ox * sy - oy * sx) / denom;
+        const u = (ox * sc.bisector.y - oy * sc.bisector.x) / denom;
+        if (t >= 0.2 && t <= 10.0 && u >= -1e-4 && u <= 1 + 1e-4) {
+          if (t < bestT) bestT = t;
+        }
+      }
+    }
+    if (!Number.isFinite(bestT)) continue;
+    const len = bestT + 0.35;
+    const nx = -sc.bisector.y;
+    const ny = sc.bisector.x;
+    const halfT = 0.03;
+    const pStart = { x: sc.pt.x - sc.bisector.x * 0.15, y: sc.pt.y - sc.bisector.y * 0.15 };
+    const pEnd = { x: probe.x + sc.bisector.x * len, y: probe.y + sc.bisector.y * len };
+    const slotPoly: PolygonShape = {
+      outer: [
+        { x: pStart.x - nx * halfT, y: pStart.y - ny * halfT },
+        { x: pEnd.x - nx * halfT, y: pEnd.y - ny * halfT },
+        { x: pEnd.x + nx * halfT, y: pEnd.y + ny * halfT },
+        { x: pStart.x + nx * halfT, y: pStart.y + ny * halfT },
+      ],
+      holes: [],
+    };
+    for (const p of shapeToPaths64(slotPoly)) cornerSlots.push(p);
+  }
+
+  if (cornerSlots.length === 0) {
+    return [{ shape, suggestedAngleDeg: estimateDominantStrokeAngleDeg(shape) }];
+  }
+
+  const parentP = shapeToPaths64(shape);
+  const splitP = Clipper.Difference(parentP, cornerSlots, FillRule.NonZero);
+  const pieces = paths64ToShapes(splitP).filter(
+    (s) => polygonAreaMm2(s.outer) >= minBlockAreaMm2
+  );
+  if (pieces.length <= 1) {
+    return [{ shape, suggestedAngleDeg: estimateDominantStrokeAngleDeg(shape) }];
+  }
+
+  const cornerBlocks: DecomposedBlock[] = [];
+  for (const pc of pieces) {
+    const expShapes = applyDirectionalPullPush(pc, 0, seamOverlapMm, seamOverlapMm);
+    const clp = Clipper.Intersect(shapesToPaths64(expShapes), parentP, FillRule.NonZero);
+    for (const fs of paths64ToShapes(clp)) {
+      if (polygonAreaMm2(fs.outer) >= minBlockAreaMm2) {
+        cornerBlocks.push({
+          shape: fs,
+          suggestedAngleDeg: estimateDominantStrokeAngleDeg(fs),
+        });
+      }
+    }
+  }
+  return cornerBlocks.length > 0
+    ? cornerBlocks
+    : [{ shape, suggestedAngleDeg: estimateDominantStrokeAngleDeg(shape) }];
+}
+
 /**
  * Skeleton-guided junction decomposition for complex polygons (e.g. serif letters H, I, T, E).
  * Detects T-junctions and 4-way junctions via Zhang-Suen medial axis, keeps collinear stems
@@ -555,9 +672,8 @@ export function decomposePolygonWithAngles(
     }
   }
 
-  // No T/X junctions -> keep single continuous shape (turning-angle Satin handles curves cleanly)
   if (junctionSet.size === 0) {
-    return [{ shape, suggestedAngleDeg: estimateDominantStrokeAngleDeg(shape) }];
+    return splitAtSharpReflexCorners(shape, minBlockAreaMm2, seamOverlapMm);
   }
 
   // Cluster adjacent junction pixels (within 2 cells)
@@ -743,7 +859,7 @@ export function decomposePolygonWithAngles(
   }
 
   if (cuts.length === 0) {
-    return [{ shape, suggestedAngleDeg: estimateDominantStrokeAngleDeg(shape) }];
+    return splitAtSharpReflexCorners(shape, minBlockAreaMm2, seamOverlapMm);
   }
 
   // Raycast perpendicular to outwardDir from originExact to size each cut-slot strictly to the branch neck
@@ -850,4 +966,60 @@ export function autoSplitComplexPolygon(
   minBlockAreaMm2 = 0.8
 ): PolygonShape[] {
   return decomposePolygonWithAngles(shape, minBlockAreaMm2).map((b) => b.shape);
+}
+
+/**
+ * Wilcom-style "Remove Underlying Stitching":
+ * Subtracts wide upper-layer shapes (inset by `cuttingOverlapMm` so a safe overlap margin remains)
+ * from lower fill shapes, preventing double-thick stitching while ignoring thin borders (< 2.0mm).
+ */
+export function removeUnderlyingOverlaps(
+  targetShape: PolygonShape,
+  upperShapes: PolygonShape[],
+  cuttingOverlapMm = 0.55,
+  minFragmentAreaMm2 = 1.0
+): PolygonShape[] {
+  if (upperShapes.length === 0) return [targetShape];
+
+  const cutterPaths = new Paths64();
+  for (const up of upperShapes) {
+    let area = polygonAreaMm2(up.outer);
+    let perim = 0;
+    for (let i = 0; i < up.outer.length; i++) {
+      const a = up.outer[i];
+      const b = up.outer[(i + 1) % up.outer.length];
+      perim += Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    for (const h of up.holes) {
+      area -= polygonAreaMm2(h);
+    }
+    const avgW = perim > 1e-3 ? (2 * Math.max(0, area)) / perim : 0;
+    // Ignore thin Satin borders/details (< 2.0mm wide) or tiny accents (< 6.0mm^2)
+    if (avgW < 2.0 || area < 6.0) continue;
+
+    // Inset cutter by cuttingOverlapMm so underlying fill stays tucked under the edge
+    const insetCutters = applyDirectionalPullPush(
+      up,
+      0,
+      -cuttingOverlapMm,
+      -cuttingOverlapMm
+    );
+    for (const ic of insetCutters) {
+      for (const p of shapeToPaths64(ic)) {
+        cutterPaths.push(p);
+      }
+    }
+  }
+
+  if (cutterPaths.length === 0) return [targetShape];
+
+  const diff = Clipper.Difference(
+    shapeToPaths64(targetShape),
+    cutterPaths,
+    FillRule.NonZero
+  );
+  const res = paths64ToShapes(diff).filter(
+    (s) => polygonAreaMm2(s.outer) >= minFragmentAreaMm2
+  );
+  return res.length > 0 ? res : [];
 }

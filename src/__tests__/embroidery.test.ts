@@ -15,6 +15,7 @@ import {
   decomposePolygonWithAngles,
   inflateShape,
   polygonAreaMm2,
+  removeUnderlyingOverlaps,
 } from "@/lib/clipperService";
 import { digitizeDesign, OPTIMAL_MAX_STITCH_MM } from "@/lib/server/digitizer";
 import {
@@ -409,5 +410,30 @@ describe("Embroidery Standards: Auto-Split Serif Blocks & <= 12.7mm Stitch Limit
     expect(fillObj?.role).toBe("fill");
     expect(fillObj?.overlapApplied).toBe(true);
     expect(borderObj?.role).toBe("border");
+  });
+
+  it("removes underlying overlaps beneath wide upper fills while preserving thin borders", () => {
+    const bgFill = createRectPolygon(-15, -15, 30, 30); // 900 mm^2
+    const wideTop = createRectPolygon(-5, -5, 10, 10); // 100 mm^2 (avgWidth = 5mm >= 2mm)
+    const thinBorder = createRectPolygon(-10, -10, 1.2, 20); // avgWidth ~ 1.13mm < 2mm
+
+    const hollowed = removeUnderlyingOverlaps(bgFill, [wideTop, thinBorder], 0.55, 1.0);
+    expect(hollowed).toHaveLength(1);
+    // Should punch a hole for wideTop (inset by 0.55mm -> 8.9 x 8.9 = 79.21 mm^2), ignoring thinBorder
+    expect(hollowed[0].holes).toHaveLength(1);
+    const holeArea = polygonAreaMm2(hollowed[0].holes[0]);
+    expect(holeArea).toBeCloseTo(8.9 * 8.9, 0);
+  });
+
+  it("splits an L-shaped polygon at its sharp reflex corner into 2 clean bars", () => {
+    const lShape = {
+      outer: [
+        { x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 12 }, { x: 16, y: 12 },
+        { x: 16, y: 16 }, { x: 0, y: 16 },
+      ],
+      holes: [],
+    };
+    const blocks = decomposePolygonWithAngles(lShape, 0.8, 0.45);
+    expect(blocks.length).toBeGreaterThanOrEqual(2);
   });
 });
