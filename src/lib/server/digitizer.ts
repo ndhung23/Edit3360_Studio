@@ -60,23 +60,28 @@ function resolveAutoStyle(
   role?: VectorObject["role"]
 ): StitchStyle {
   if (requested !== "auto") return requested;
-  let area = polygonAreaMm2(shape.outer);
-  let perim = polygonPerimeter(shape.outer);
+  const outerArea = polygonAreaMm2(shape.outer);
+  const outerPerim = polygonPerimeter(shape.outer);
+  let area = outerArea;
+  let totalPerim = outerPerim;
   for (const h of shape.holes) {
     area -= polygonAreaMm2(h);
-    perim += polygonPerimeter(h);
+    totalPerim += polygonPerimeter(h);
   }
   area = Math.max(0, area);
-  if (perim < 1e-3) return "tatami";
-  const avgWidth = (2 * area) / perim;
-  const compactness = (4 * Math.PI * area) / (perim * perim);
+  if (outerPerim < 1e-3 || totalPerim < 1e-3) return "tatami";
 
-  if (role === "border" && avgWidth <= 4.5) return "satin";
+  // Use outer perimeter for fill-width checks so punched holes under emblems don't turn wide fills into Satin
+  const outerAvgWidth = (2 * area) / outerPerim;
+  const avgWidth = (2 * area) / totalPerim;
+  const compactness = (4 * Math.PI * area) / (outerPerim * outerPerim);
+
+  if (role === "border" && avgWidth <= 4.5 && outerAvgWidth <= 5.5) return "satin";
   // Compact blobs & medium/wide fills (bow lobes, hat brim, ovals, faces) must use Tatami
-  if (compactness >= 0.38 && avgWidth > 3.2) return "tatami";
-  if (area > 35 && avgWidth > 3.0) return "tatami";
+  if (compactness >= 0.38 && outerAvgWidth > 3.2) return "tatami";
+  if (area > 35 && outerAvgWidth > 3.0) return "tatami";
   // Large multi-cornered solid background fills should use uniform Tatami, not Satin
-  if (area > 80 && shape.holes.length === 0 && avgWidth > 2.4) return "tatami";
+  if (area > 80 && outerAvgWidth > 2.4 && role !== "border") return "tatami";
   return avgWidth <= 3.6 ? "satin" : "tatami";
 }
 
@@ -574,11 +579,11 @@ function generateSatinFill(
   const maxSpan = Math.max(spanW, spanH);
   if (maxSpan < 0.3) return [];
 
-  // Small compact ovals/spots (eyes, nose) stitch cleanest as parallel Satin
+  // Small compact ovals/spots (eyes, nose, bow center knot) stitch cleanest as parallel Satin
   const shapeArea = polygonAreaMm2(shape.outer);
   const shapePerim = polygonPerimeter(shape.outer);
   const compactness = shapePerim > 1e-3 ? (4 * Math.PI * shapeArea) / (shapePerim * shapePerim) : 0;
-  if (compactness >= 0.48 && maxSpan <= 7.5 && shape.holes.length === 0) {
+  if (compactness >= 0.45 && maxSpan <= 11.0 && shape.holes.length === 0) {
     return generateSatinScanlineFallback(shape, { ...cfg, angleDeg: 0 });
   }
 
@@ -733,9 +738,9 @@ function generateSatinFill(
     const isClosedLoop =
       branch.length >= 8 && dist(branch[0], branch[branch.length - 1]) <= cell * 2.5;
 
-    // 6-pass moving average to eliminate staircase pixelation of skeleton normals on curves
+    // 10-pass moving average to eliminate staircase pixelation of skeleton normals on curves
     let smoothed = branch;
-    for (let pass = 0; pass < 6; pass++) {
+    for (let pass = 0; pass < 10; pass++) {
       const n = smoothed.length;
       smoothed = smoothed.map((p, i) => {
         if (!isClosedLoop && (i === 0 || i === n - 1)) return p;
@@ -784,7 +789,7 @@ function generateSatinFill(
     if (includeCenterUnderlay && smoothed.length >= 2) {
       const underlayCmds = generateRunningPolyline(smoothed, 2.5, false);
       if (underlayCmds.length > 0) {
-        if (lastPt && dist(lastPt, underlayCmds[0]) > 2.5) {
+        if (lastPt && dist(lastPt, underlayCmds[0]) > 1.0) {
           stitches.push({ ...lastPt, type: "trim" });
         }
         stitches.push(...underlayCmds);
@@ -801,7 +806,7 @@ function generateSatinFill(
       hitB: BoundaryHit;
       totalW: number;
     }
-    const rungs: SatinRung[] = [];
+    const rawRungs: SatinRung[] = [];
     const allRings = [shape.outer, ...shape.holes];
     let accRung = rungStep; // force sample at i = 0
 
@@ -810,8 +815,8 @@ function generateSatinFill(
       const b = smoothed[i + 1];
       const segLen = dist(a, b);
       if (segLen < 1e-4) continue;
-      const wA = smoothed[Math.max(0, i - 2)];
-      const wB = smoothed[Math.min(smoothed.length - 1, i + 3)];
+      const wA = smoothed[Math.max(0, i - 5)];
+      const wB = smoothed[Math.min(smoothed.length - 1, i + 6)];
       const chordLen = dist(wA, wB) || segLen;
       const tx = chordLen > 1e-4 ? (wB.x - wA.x) / chordLen : (b.x - a.x) / segLen;
       const ty = chordLen > 1e-4 ? (wB.y - wA.y) / chordLen : (b.y - a.y) / segLen;
@@ -827,9 +832,9 @@ function generateSatinFill(
           totalRays++;
           if (totalW > 10.0) wideRays++;
           if (totalW >= 0.25 && totalW <= 14.0 && isSegmentInsideShape(hitA.pt, hitB.pt, shape)) {
-            const prevW = rungs.length > 0 ? rungs[rungs.length - 1].totalW : totalW;
-            if (totalW <= 6.0 || totalW <= prevW * 2.5 + 1.0) {
-              rungs.push({ hitA, hitB, totalW });
+            const prevW = rawRungs.length > 0 ? rawRungs[rawRungs.length - 1].totalW : totalW;
+            if (totalW <= 6.0 || totalW <= prevW * 2.0 + 0.8) {
+              rawRungs.push({ hitA, hitB, totalW });
             }
           }
         }
@@ -846,7 +851,32 @@ function generateSatinFill(
       }
     }
 
+    if (rawRungs.length < 2) continue;
+
+    // Filter out junction width spikes (e.g. whisker crossing face outline) using branch median width
+    const sortedWidths = rawRungs.map((r) => r.totalW).sort((a, b) => a - b);
+    const medianW = sortedWidths[Math.floor(sortedWidths.length / 2)];
+    const maxAllowedW = Math.max(2.0, medianW * 1.65 + 0.6);
+    const rungs = rawRungs.filter((r) => r.totalW <= maxAllowedW);
     if (rungs.length < 2) continue;
+
+    // Ensure consecutive rungs do not twist rails 180 deg across corners
+    for (let k = 1; k < rungs.length; k++) {
+      const prev = rungs[k - 1];
+      const cur = rungs[k];
+      const dotKeep =
+        (cur.hitA.pt.x - prev.hitA.pt.x) * (cur.hitB.pt.x - prev.hitB.pt.x) +
+        (cur.hitA.pt.y - prev.hitA.pt.y) * (cur.hitB.pt.y - prev.hitB.pt.y);
+      if (dotKeep < 0) {
+        const directLen = dist(prev.hitA.pt, cur.hitA.pt) + dist(prev.hitB.pt, cur.hitB.pt);
+        const swapLen = dist(prev.hitA.pt, cur.hitB.pt) + dist(prev.hitB.pt, cur.hitA.pt);
+        if (swapLen < directLen) {
+          const tmp = cur.hitA;
+          cur.hitA = cur.hitB;
+          cur.hitB = tmp;
+        }
+      }
+    }
 
     // Walk actual boundary rails between consecutive rungs using Longer-Rail + Fractional Spacing
     const selected: { pA: Point2D; pB: Point2D; totalW: number }[] = [];
@@ -911,14 +941,14 @@ function generateSatinFill(
         const jitter = (((sIdx * 37) % 11) - 5) * 0.01; // +-5% deterministic randomization
         const levelFrac = (shortCounter % 2 === 0 ? 0.52 : 0.76) + jitter;
 
-        if (dA < 0.25 && dB > 0.15 && dA < dB * 0.82) {
+        if (dA < 0.25 && dB > 0.15 && dA < dB * 0.55) {
           // Side A is the tight inner rail: shorten toward side B
           pA = {
             x: pB.x + (pA.x - pB.x) * levelFrac,
             y: pB.y + (pA.y - pB.y) * levelFrac,
           };
           shortCounter++;
-        } else if (dB < 0.25 && dA > 0.15 && dB < dA * 0.82) {
+        } else if (dB < 0.25 && dA > 0.15 && dB < dA * 0.55) {
           // Side B is the tight inner rail: shorten toward side A
           pB = {
             x: pA.x + (pB.x - pA.x) * levelFrac,
@@ -946,7 +976,7 @@ function generateSatinFill(
       prevRawB = rawB;
 
       if (!lastPt || sIdx === 0 || railDiscontinuity) {
-        if (!lastPt || dist(lastPt, targetPt) > 2.5) {
+        if (!lastPt || dist(lastPt, targetPt) > 1.0) {
           if (lastPt) stitches.push({ ...lastPt, type: "trim" });
           stitches.push({ ...targetPt, type: "jump" });
         }
@@ -1167,7 +1197,7 @@ export function digitizeDesign(
         const csCompact = csPerim > 1e-3 ? (4 * Math.PI * csArea) / (csPerim * csPerim) : 0;
         const isLargeFill = obj.role === "fill" && csArea > 80 && cs.holes.length === 0;
         if (preStyle === "satin" && csCompact < 0.48 && !isLargeFill) {
-          rawBlocks.push(...decomposePolygonWithAngles(cs, 0.8, 0.45));
+          rawBlocks.push(...decomposePolygonWithAngles(cs, 1.5, 0.25));
         } else {
           rawBlocks.push({ shape: cs });
         }
@@ -1245,7 +1275,7 @@ export function digitizeDesign(
           const firstCmd = blockStitches[0];
           if (prevCmd && (firstCmd.type === "jump" || firstCmd.type === "trim")) {
             const gap = dist(prevCmd, firstCmd);
-            if (gap <= 3.5) {
+            if (gap <= 1.2 || (gap <= 3.5 && isSegmentInsideShape(prevCmd, firstCmd, obj.geometry))) {
               const travel = generateTravelRun(prevCmd, firstCmd, 2.5);
               layerStitches.push(...travel);
               // Replace leading jump with direct stitch

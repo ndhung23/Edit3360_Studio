@@ -566,24 +566,40 @@ export async function traceRasterToVectors(
     if (shapes.length === 0) continue;
 
     let totalAreaMm2 = 0;
-    let totalPerimMm = 0;
+    let totalEffAreaMm2 = 0;
+    let totalEffPerimMm = 0;
+    let maxSolidAreaMm2 = 0;
     for (const s of shapes) {
-      let sArea = polygonAreaMm2(s.outer);
-      let sPerim = ringPerimeterMm(s.outer);
+      const outerArea = polygonAreaMm2(s.outer);
+      const outerPerim = ringPerimeterMm(s.outer);
+      let holeArea = 0;
+      let holePerim = 0;
       for (const h of s.holes) {
-        sArea -= polygonAreaMm2(h);
-        sPerim += ringPerimeterMm(h);
+        holeArea += polygonAreaMm2(h);
+        holePerim += ringPerimeterMm(h);
       }
-      totalAreaMm2 += Math.max(0, sArea);
-      totalPerimMm += sPerim;
+      const netArea = Math.max(0, outerArea - holeArea);
+      totalAreaMm2 += netArea;
+      // Hollow frames/outlines (large hole > 35% of outer) use net area & full perimeter for true wall thickness;
+      // solid fills with small emblem holes use outer area & outer perimeter so emblems don't shrink fill width.
+      const isHollowFrame = holeArea > outerArea * 0.35;
+      totalEffAreaMm2 += isHollowFrame ? netArea : outerArea;
+      totalEffPerimMm += isHollowFrame ? outerPerim + holePerim : outerPerim;
+      if (!isHollowFrame && netArea > maxSolidAreaMm2) {
+        maxSolidAreaMm2 = netArea;
+      }
     }
 
-    const avgWidthMm = totalPerimMm > 1e-3 ? (2 * totalAreaMm2) / totalPerimMm : 0;
+    const avgWidthMm =
+      totalEffPerimMm > 1e-3 ? (2 * totalEffAreaMm2) / totalEffPerimMm : 0;
     const rgb = centroids[cIdx];
     const luminance = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
 
     let role: ObjectRole = "fill";
-    if (avgWidthMm <= 4.2 || (avgWidthMm <= 5.5 && luminance < 75)) {
+    if (
+      (avgWidthMm <= 3.8 && maxSolidAreaMm2 < 45) ||
+      (avgWidthMm <= 4.8 && luminance < 75 && maxSolidAreaMm2 < 60)
+    ) {
       role = "border";
     } else if (totalAreaMm2 < 12.0) {
       role = "detail";
