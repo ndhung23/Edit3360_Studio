@@ -365,27 +365,29 @@ export interface DecomposedBlock {
 function estimateDominantStrokeAngleDeg(shape: PolygonShape): number | undefined {
   const pts = shape.outer;
   if (pts.length < 3) return undefined;
-  let cx = 0;
-  let cy = 0;
-  for (const p of pts) {
-    cx += p.x;
-    cy += p.y;
-  }
-  cx /= pts.length;
-  cy /= pts.length;
 
-  let sxx = 0;
-  let syy = 0;
-  let sxy = 0;
-  for (const p of pts) {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
-    sxx += dx * dx;
-    syy += dy * dy;
-    sxy += dx * dy;
+  // Edge-length-weighted orientation tensor (2*theta) so vertex density never skews stroke direction
+  let sumCos2 = 0;
+  let sumSin2 = 0;
+  let totalLen = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    // cos(2*theta) = ux^2 - uy^2, sin(2*theta) = 2*ux*uy
+    sumCos2 += len * (ux * ux - uy * uy);
+    sumSin2 += len * (2 * ux * uy);
+    totalLen += len;
   }
-  // Major axis angle of polygon; Satin stitches run perpendicular (+90 deg)
-  const majorRad = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  if (totalLen < 1e-4) return undefined;
+
+  // Major axis angle of stroke; Satin stitches run perpendicular (+90 deg)
+  const majorRad = 0.5 * Math.atan2(sumSin2, sumCos2);
   let stitchDeg = ((majorRad * 180) / Math.PI + 90) % 180;
   if (stitchDeg < 0) stitchDeg += 180;
   return Number(stitchDeg.toFixed(1));
@@ -451,9 +453,9 @@ function splitAtSharpReflexCorners(
     const v2y = next.y - curr.y;
     const l1 = Math.hypot(v1x, v1y);
     const l2 = Math.hypot(v2x, v2y);
-    if (l1 < 1.5 || l2 < 1.5) continue;
+    if (l1 < 0.45 || l2 < 0.45) continue;
     const cross = (v1x * v2y - v1y * v2x) / (l1 * l2);
-    if (cross < -0.55) {
+    if (cross < -0.45) {
       const u1x = -v1x / l1;
       const u1y = -v1y / l1;
       const u2x = v2x / l2;
@@ -469,7 +471,7 @@ function splitAtSharpReflexCorners(
     }
   }
 
-  if (sharpCorners.length === 0 || sharpCorners.length > 8) {
+  if (sharpCorners.length === 0 || sharpCorners.length > 16) {
     return [{ shape, suggestedAngleDeg: estimateDominantStrokeAngleDeg(shape) }];
   }
 
@@ -719,7 +721,7 @@ export function decomposePolygonWithAngles(
     const v2y = next.y - curr.y;
     const l1 = Math.hypot(v1x, v1y);
     const l2 = Math.hypot(v2x, v2y);
-    if (l1 >= 0.6 && l2 >= 0.6 && (v1x * v2y - v1y * v2x) / (l1 * l2) < -0.35) {
+    if (l1 >= 0.35 && l2 >= 0.35 && (v1x * v2y - v1y * v2x) / (l1 * l2) < -0.35) {
       reflexPts.push(curr);
     }
   }

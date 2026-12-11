@@ -436,4 +436,120 @@ describe("Embroidery Standards: Auto-Split Serif Blocks & <= 12.7mm Stitch Limit
     const blocks = decomposePolygonWithAngles(lShape, 0.8, 0.45);
     expect(blocks.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("generates true zigzag Satin (no square-wave rail-stepping)", () => {
+    const barLayer: Layer = {
+      id: "l-satin-bar",
+      name: "Satin Bar",
+      visible: true,
+      locked: false,
+      order: 0,
+      threadColor: { hex: "#dc2626", name: "Red" },
+      stitchConfig: {
+        style: "satin",
+        angleDeg: 0,
+        densityMm: 0.4,
+        stitchLengthMm: 4.0,
+        pullCompMm: 0,
+        pushCompMm: 0,
+        underlay: false,
+      },
+    };
+    const barObj: VectorObject = {
+      id: "o-satin-bar",
+      name: "Vertical Bar",
+      layerId: "l-satin-bar",
+      type: "polygon",
+      geometry: createRectPolygon(-1.5, -10, 3.0, 20),
+      fillColor: "#dc2626",
+    };
+
+    const design = digitizeDesign(
+      [barLayer],
+      [barObj],
+      { targetWidthMm: 90, defaultStyle: "satin", fullnessMm: 0 },
+      "Zigzag Satin Test"
+    );
+    const stitches = design.layers[0].stitches.filter((s) => s.type === "stitch");
+    expect(stitches.length).toBeGreaterThan(40);
+
+    // Every stitch after the first must cross from one rail to the opposite rail (no rail-stepping)
+    let crossings = 0;
+    let railSteps = 0;
+    for (let i = 1; i < stitches.length; i++) {
+      const prev = stitches[i - 1];
+      const curr = stitches[i];
+      if (Math.abs(curr.x - prev.x) > 2.0) {
+        crossings++;
+      } else if (Math.hypot(curr.x - prev.x, curr.y - prev.y) > 0.05) {
+        railSteps++;
+      }
+    }
+    expect(crossings).toBeGreaterThan(40);
+    expect(railSteps).toBe(0);
+  });
+
+  it("keeps large multi-cornered fills as single-angle Tatami without breaking", () => {
+    const fillLayer: Layer = {
+      id: "l-bg-fill",
+      name: "Background Fill",
+      visible: true,
+      locked: false,
+      order: 0,
+      threadColor: { hex: "#f59e0b", name: "Orange" },
+      stitchConfig: {
+        style: "auto",
+        angleDeg: 35,
+        densityMm: 0.4,
+        stitchLengthMm: 4.0,
+        pullCompMm: 0,
+        pushCompMm: 0,
+        underlay: false,
+      },
+    };
+    // Multi-cornered polygon > 80 mm^2 with narrow protruding arms (low avgWidth)
+    const multiCornerFill: VectorObject = {
+      id: "o-bg-fill",
+      name: "Island Fill",
+      layerId: "l-bg-fill",
+      type: "polygon",
+      role: "fill",
+      geometry: {
+        outer: [
+          { x: -18, y: -4 }, { x: 18, y: -4 }, { x: 22, y: -8 }, { x: 24, y: -6 },
+          { x: 18, y: 2 }, { x: 6, y: 2 }, { x: 2, y: 6 }, { x: -12, y: 5 },
+          { x: -18, y: 2 },
+        ],
+        holes: [],
+      },
+      fillColor: "#f59e0b",
+    };
+
+    const design = digitizeDesign(
+      [fillLayer],
+      [multiCornerFill],
+      { targetWidthMm: 90, defaultStyle: "auto", fullnessMm: 0 },
+      "Large Fill Tatami Test"
+    );
+    const stitches = design.layers[0].stitches;
+    const stitchCmds = stitches.filter((s) => s.type === "stitch");
+    expect(stitchCmds.length).toBeGreaterThan(100);
+    // Verify uniform 35 deg Tatami angle on long fill segments (dy/dx ≈ tan(35°))
+    const longSegs = [];
+    for (let i = 1; i < stitches.length; i++) {
+      if (stitches[i].type === "stitch" && stitches[i - 1].type === "stitch") {
+        const dx = stitches[i].x - stitches[i - 1].x;
+        const dy = stitches[i].y - stitches[i - 1].y;
+        const len = Math.hypot(dx, dy);
+        if (len >= 2.5) {
+          let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+          deg = ((deg % 180) + 180) % 180;
+          longSegs.push(deg);
+        }
+      }
+    }
+    expect(longSegs.length).toBeGreaterThan(20);
+    const aligned = longSegs.filter((d) => Math.abs(d - 35) < 3 || Math.abs(d - 215) < 3);
+    expect(aligned.length / longSegs.length).toBeGreaterThan(0.9);
+  });
 });
