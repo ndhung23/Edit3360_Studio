@@ -96,6 +96,8 @@ export default function StudioPage() {
   const [isAiRunning, setIsAiRunning] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [threadThicknessMm, setThreadThicknessMm] = useState(0.36);
+  const [maxThreadColors, setMaxThreadColors] = useState(8);
+  const lastRasterFileRef = useRef<File | null>(null);
   const [historyItems, setHistoryItems] = useState<DesignHistoryItem[]>([]);
   const [mobileTab, setMobileTab] = useState<"canvas" | "setup" | "layers">("canvas");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -408,13 +410,18 @@ export default function StudioPage() {
     }
 
     // Raster import (PNG/JPG/WebP) via Node.js sharp + K-Means + Clipper2
+    lastRasterFileRef.current = file;
     setIsTracing(true);
     try {
       const form = new FormData();
       form.append("file", file);
       form.append("targetWidthMm", String(config.targetWidthMm));
-      form.append("maxColors", "8");
+      form.append("maxColors", String(maxThreadColors));
       form.append("ignoreWhiteBg", "true");
+      // The supplied DST gold reference treats the large enclosed white face
+      // as fabric, not thread. Keep small white details, but omit only the
+      // dominant enclosed white region identified by the raster tracer.
+      form.append("omitLargeEnclosedWhite", "false");
 
       const res = await fetch("/api/import/raster", {
         method: "POST",
@@ -910,6 +917,11 @@ export default function StudioPage() {
             selectedCount={selectedObjectIds.length}
             objectCount={objects.length}
             onConfigChange={setConfig}
+            maxThreadColors={maxThreadColors}
+            onMaxThreadColorsChange={setMaxThreadColors}
+            onRedetectColors={() => {
+              if (lastRasterFileRef.current) void handleImportFile(lastRasterFileRef.current);
+            }}
             onImportFile={handleImportFile}
             onDigitize={() => {
               handleDigitize();

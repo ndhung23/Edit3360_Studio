@@ -20,6 +20,7 @@ export interface RasterTraceOptions {
   targetWidthMm?: number;
   maxColors?: number;
   ignoreWhiteBg?: boolean;
+  omitLargeEnclosedWhite?: boolean;
   simplifyEpsilonMm?: number;
   minAreaMm2?: number;
   overlapMm?: number;
@@ -336,9 +337,10 @@ export async function traceRasterToVectors(
   const targetWidthMm = options.targetWidthMm ?? 90;
   const maxColors = Math.max(2, Math.min(15, options.maxColors ?? 8));
   const ignoreWhiteBg = options.ignoreWhiteBg ?? true;
+  const omitLargeEnclosedWhite = options.omitLargeEnclosedWhite ?? ignoreWhiteBg;
   const simplifyEpsilonMm = options.simplifyEpsilonMm ?? 0.04;
   const minAreaMm2 = options.minAreaMm2 ?? 0.65;
-  const overlapMm = options.overlapMm ?? 0.6;
+  const overlapMm = options.overlapMm ?? 0.35;
 
   // Resize with Mitchell kernel (no Lanczos ringing) for crisp text & serifs
   const resized = sharp(imageBuffer)
@@ -383,27 +385,6 @@ export async function traceRasterToVectors(
   const cornersMatch =
     cornerColors.filter((c) => colorDistSq(c, bgRef) < 28 * 28).length >= 3;
 
-  // When a dark flat background surrounds a large white interior region, that
-  // region is commonly the garment/fabric (for example a white face on a black
-  // logo canvas), not a thread color. Keep small white details, but omit white
-  // fabric-sized areas so the stitch plan leaves the cloth visible.
-  let whiteForegroundPixels = 0;
-  if (ignoreWhiteBg && !hasAlphaBg && cornersMatch) {
-    for (let i = 0; i < w * h; i++) {
-      if (data[i * 4 + 3] < 128) continue;
-      const r = data[i * 4];
-      const g = data[i * 4 + 1];
-      const b = data[i * 4 + 2];
-      if (r >= 238 && g >= 238 && b >= 238) whiteForegroundPixels++;
-    }
-  }
-  const omitLargeWhiteFabric =
-    ignoreWhiteBg &&
-    !hasAlphaBg &&
-    cornersMatch &&
-    (bgRef.r + bgRef.g + bgRef.b) / 3 < 96 &&
-    whiteForegroundPixels / (w * h) >= 0.18;
-
   // Flood-fill exterior background from image borders so enclosed interior colors are preserved
   const bgMask = new Uint8Array(w * h);
   if (ignoreWhiteBg && !hasAlphaBg && cornersMatch) {
@@ -443,6 +424,61 @@ export async function traceRasterToVectors(
     }
   }
 
+  // A common logo source has a transparent or white page margin, a dark
+  // rectangular artwork field, and a large enclosed white region that
+  // represents the garment. Looking only at corner color misses that face.
+  // Detect large enclosed white components independently from the exterior
+  // background; small white details remain thread regions even on PNG alpha.
+  const omittedWhiteFabricMask = new Uint8Array(w * h);
+  if (omitLargeEnclosedWhite) {
+    const whiteVisited = new Uint8Array(w * h);
+    const queue = new Int32Array(w * h);
+    const minFabricPixels = Math.floor(w * h * 0.2);
+    for (let seed = 0; seed < w * h; seed++) {
+      if (whiteVisited[seed] || bgMask[seed]) continue;
+      const seedOffset = seed * 4;
+      if (
+        data[seedOffset + 3] < 128 ||
+        data[seedOffset] < 238 ||
+        data[seedOffset + 1] < 238 ||
+        data[seedOffset + 2] < 238
+      ) continue;
+
+      let head = 0;
+      let tail = 0;
+      let touchesCanvasEdge = false;
+      queue[tail++] = seed;
+      whiteVisited[seed] = 1;
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) touchesCanvasEdge = true;
+        const neighbors = [idx - 1, idx + 1, idx - w, idx + w];
+        for (const next of neighbors) {
+          if (next < 0 || next >= w * h) continue;
+          const nx = next % w;
+          if (Math.abs(nx - x) > 1) continue; // prevent wrapping across row boundaries
+          const offset = next * 4;
+          if (whiteVisited[next] || bgMask[next]) continue;
+          if (
+            data[offset + 3] >= 128 &&
+            data[offset] >= 238 &&
+            data[offset + 1] >= 238 &&
+            data[offset + 2] >= 238
+          ) {
+            whiteVisited[next] = 1;
+            queue[tail++] = next;
+          }
+        }
+      }
+
+      if (!touchesCanvasEdge && tail >= minFabricPixels) {
+        for (let i = 0; i < tail; i++) omittedWhiteFabricMask[queue[i]] = 1;
+      }
+    }
+  }
+
   // Collect foreground pixels & identify flat (non-anti-aliased) interior pixels
   const fgPixels: RGB[] = [];
   const interiorPixels: RGB[] = [];
@@ -456,7 +492,7 @@ export async function traceRasterToVectors(
       const r = data[i * 4];
       const g = data[i * 4 + 1];
       const b = data[i * 4 + 2];
-      if (omitLargeWhiteFabric && r >= 238 && g >= 238 && b >= 238) continue;
+      if (omittedWhiteFabricMask[i]) continue;
       const rgb = { r, g, b };
       fgPixels.push(rgb);
       fgIndices.push(i);
@@ -489,39 +525,44 @@ export async function traceRasterToVectors(
     pixelCluster[fgIndices[i]] = labels[i];
   }
 
-  // 1-pass 3x3 despeckle on foreground cluster labels to remove 1px AA fringe noise
+  // 2-pass 3x3 majority/mode despeckle on foreground cluster labels to remove AA fringe noise
   const cleanedCluster = new Int32Array(pixelCluster);
-  for (let y = 1; y < h - 1; y++) {
-    for (let x = 1; x < w - 1; x++) {
-      const idx = y * w + x;
-      const cur = pixelCluster[idx];
-      if (cur < 0) continue;
-      let sameCount = 0;
-      const votes = new Map<number, number>();
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nv = pixelCluster[(y + dy) * w + (x + dx)];
-          if (nv >= 0) {
-            if (nv === cur) sameCount++;
-            votes.set(nv, (votes.get(nv) ?? 0) + 1);
+  for (let pass = 0; pass < 2; pass++) {
+    const minSameToKeep = pass === 0 ? 2 : 1;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        const cur = pixelCluster[idx];
+        if (cur < 0) continue;
+        let sameCount = 0;
+        const votes = new Map<number, number>();
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nv = pixelCluster[(y + dy) * w + (x + dx)];
+            if (nv >= 0) {
+              if (nv === cur) sameCount++;
+              votes.set(nv, (votes.get(nv) ?? 0) + 1);
+            }
           }
         }
-      }
-      if (sameCount <= 1 && votes.size > 0) {
-        let bestLabel = cur;
-        let bestVotes = 0;
-        for (const [lbl, cnt] of votes.entries()) {
-          if (cnt > bestVotes) {
-            bestVotes = cnt;
-            bestLabel = lbl;
+        if (sameCount <= minSameToKeep && votes.size > 0) {
+          let bestLabel = cur;
+          let bestVotes = 0;
+          for (const [lbl, cnt] of votes.entries()) {
+            if (cnt > bestVotes) {
+              bestVotes = cnt;
+              bestLabel = lbl;
+            }
+          }
+          if (pass > 0 || bestVotes >= 4) {
+            cleanedCluster[idx] = bestLabel;
           }
         }
-        cleanedCluster[idx] = bestLabel;
       }
     }
+    pixelCluster.set(cleanedCluster);
   }
-  pixelCluster.set(cleanedCluster);
 
   const ringPerimeterMm = (pts: Point2D[]): number => {
     if (pts.length < 2) return 0;
@@ -563,26 +604,36 @@ export async function traceRasterToVectors(
 
     // Convert pixel coords to centered mm coords & run Clipper2 EvenOdd union first
     // so straight edges collapse cleanly before corner-preserving curve smoothing
+    // Filter out tiny pixel-speck loops before Clipper.Union to avoid O(N^2) union on textured images
+    const minPreUnionAreaMm2 = minAreaMm2 * 0.2;
     const paths64 = new Paths64();
     for (const loop of rawLoops) {
+      if (loop.length < 3) continue;
       const mmPts = loop.map((p) => ({
         x: (p.x - w / 2) * scale,
         y: (p.y - h / 2) * scale,
       }));
-      if (mmPts.length >= 3) {
+      let area2 = 0;
+      for (let i = 0; i < mmPts.length; i++) {
+        const a = mmPts[i];
+        const b = mmPts[(i + 1) % mmPts.length];
+        area2 += a.x * b.y - b.x * a.y;
+      }
+      if (Math.abs(area2) * 0.5 >= minPreUnionAreaMm2) {
         paths64.push(toPath64(mmPts));
       }
     }
 
     if (paths64.length === 0) continue;
-    const unified = Clipper.Union(paths64, undefined, FillRule.EvenOdd);
+    const preSimplified = Clipper.simplifyPaths(paths64, simplifyEpsilonMm * CLIPPER_SCALE, true);
+    const unified = Clipper.Union(preSimplified, undefined, FillRule.EvenOdd);
     const cleaned = Clipper.simplifyPaths(unified, simplifyEpsilonMm * CLIPPER_SCALE, true);
     const rawShapes: PolygonShape[] = paths64ToShapes(cleaned).filter(
       (s) => polygonAreaMm2(s.outer) >= minAreaMm2
     );
     const shapes: PolygonShape[] = rawShapes.map((s) => ({
-      outer: smoothContourPreserveCorners(s.outer, 38, 1),
-      holes: s.holes.map((h) => smoothContourPreserveCorners(h, 38, 1)),
+      outer: smoothContourPreserveCorners(s.outer, 45, 2),
+      holes: s.holes.map((h) => smoothContourPreserveCorners(h, 45, 2)),
     }));
 
     if (shapes.length === 0) continue;
@@ -658,15 +709,21 @@ export async function traceRasterToVectors(
 
       const upperShapes: PolygonShape[] = [];
       for (let j = i + 1; j < tracedClusters.length; j++) {
-        upperShapes.push(...tracedClusters[j].shapes);
+        for (const us of tracedClusters[j].shapes) {
+          if (polygonAreaMm2(us.outer) >= 1.5) upperShapes.push(us);
+        }
       }
       if (upperShapes.length === 0) continue;
 
-      const upperPaths = shapesToPaths64(upperShapes);
+      const upperPaths = Clipper.Union(shapesToPaths64(upperShapes), undefined, FillRule.NonZero);
       const updatedShapes: PolygonShape[] = [];
 
       for (const s of cur.shapes) {
-        const origPaths = shapeToPaths64(s);
+        if (polygonAreaMm2(s.outer) < 1.5) {
+          updatedShapes.push(s);
+          continue;
+        }
+        const origPaths = Clipper.Union(shapeToPaths64(s), undefined, FillRule.NonZero);
         const inflated = Clipper.InflatePaths(
           origPaths,
           overlapMm * CLIPPER_SCALE,
@@ -676,7 +733,9 @@ export async function traceRasterToVectors(
         );
         const allowedRegion = Clipper.Union(origPaths, upperPaths, FillRule.NonZero);
         const overlapped = Clipper.Intersect(inflated, allowedRegion, FillRule.NonZero);
-        const res = paths64ToShapes(overlapped);
+        const res = paths64ToShapes(overlapped).filter(
+          (r) => polygonAreaMm2(r.outer) >= minAreaMm2
+        );
         if (res.length > 0) {
           updatedShapes.push(...res);
         } else {
@@ -704,8 +763,8 @@ export async function traceRasterToVectors(
       stitchConfig: {
         style: "auto",
         angleDeg: 45 + (layerOrder % 4) * 30,
-        densityMm: cluster.role === "border" ? 0.34 : 0.38,
-        stitchLengthMm: 3.8,
+        densityMm: cluster.role === "border" ? 0.32 : 0.35,
+        stitchLengthMm: 4.3,
         pullCompMm: 0.4,
         pushCompMm: -0.1,
         overlapMm,
@@ -716,6 +775,26 @@ export async function traceRasterToVectors(
     });
 
     for (const shape of cluster.shapes) {
+      const outerArea = polygonAreaMm2(shape.outer);
+      const outerPerim = ringPerimeterMm(shape.outer);
+      let holeArea = 0;
+      for (const h of shape.holes) holeArea += polygonAreaMm2(h);
+      const netArea = Math.max(0, outerArea - holeArea);
+      const compactness =
+        outerPerim > 1e-3 ? (4 * Math.PI * outerArea) / (outerPerim * outerPerim) : 0;
+
+      // Solid compact islands (eyes, nose, dots) inside a border cluster should
+      // stitch as filled Satin details rather than skeletonized border lines.
+      let shapeRole: ObjectRole = cluster.role;
+      if (
+        cluster.role === "border" &&
+        shape.holes.length === 0 &&
+        compactness >= 0.48 &&
+        netArea < 45
+      ) {
+        shapeRole = "detail";
+      }
+
       objects.push({
         id: `obj-${objCounter++}-${Date.now()}`,
         name: `Shape ${objCounter - 1}`,
@@ -723,8 +802,8 @@ export async function traceRasterToVectors(
         type: "polygon",
         geometry: shape,
         fillColor: cluster.hex,
-        role: cluster.role,
-        overlapApplied: cluster.role !== "border" && layerOrder < tracedClusters.length - 1,
+        role: shapeRole,
+        overlapApplied: shapeRole !== "border" && layerOrder < tracedClusters.length - 1,
       });
     }
   }

@@ -14,6 +14,7 @@ export async function POST(req: NextRequest) {
     const targetWidthMm = Number(formData.get("targetWidthMm") ?? 90) || 90;
     const maxColors = Number(formData.get("maxColors") ?? 8) || 8;
     const ignoreWhiteBg = formData.get("ignoreWhiteBg") !== "false";
+    const omitLargeEnclosedWhite = formData.get("omitLargeEnclosedWhite") === "true";
     const overlapMmRaw = formData.get("overlapMm");
     const overlapMm = overlapMmRaw !== null ? Number(overlapMmRaw) : undefined;
 
@@ -24,6 +25,7 @@ export async function POST(req: NextRequest) {
       targetWidthMm,
       maxColors,
       ignoreWhiteBg,
+      omitLargeEnclosedWhite,
       ...(overlapMm !== undefined && !Number.isNaN(overlapMm) ? { overlapMm } : {}),
     });
 

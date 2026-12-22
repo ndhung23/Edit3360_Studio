@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { Pause, Play, RotateCcw } from "lucide-react";
 import type {
   DigitizedDesign,
   EditorTool,
@@ -180,10 +181,44 @@ export default function CanvasWorkspace({
         highlightPath,
         jumpPath,
         needleDots,
+        stitches,
         hasStitches: stitches.length >= 2,
       };
     });
   }, [digitizedDesign]);
+
+  const playbackCommandCount = useMemo(
+    () => digitizedDesign?.layers.reduce((sum, layer) => sum + layer.stitches.length, 0) ?? 0,
+    [digitizedDesign]
+  );
+  const [playbackPosition, setPlaybackPosition] = useState<number | null>(null);
+  const [isPlaybackPlaying, setIsPlaybackPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(4);
+  const playbackPositionRef = useRef(0);
+
+  useEffect(() => {
+    playbackPositionRef.current = 0;
+    setPlaybackPosition(null);
+    setIsPlaybackPlaying(false);
+  }, [digitizedDesign]);
+
+  useEffect(() => {
+    if (!isPlaybackPlaying || playbackCommandCount <= 0) return;
+    let frame = 0;
+    let lastTime = performance.now();
+    const advance = (now: number) => {
+      const elapsed = Math.min(100, now - lastTime);
+      lastTime = now;
+      const increment = (playbackCommandCount * playbackSpeed * elapsed) / 60_000;
+      const next = playbackPositionRef.current + Math.max(1, increment);
+      playbackPositionRef.current = Math.min(playbackCommandCount, next);
+      setPlaybackPosition(playbackPositionRef.current);
+      if (next >= playbackCommandCount) setIsPlaybackPlaying(false);
+      frame = requestAnimationFrame(advance);
+    };
+    frame = requestAnimationFrame(advance);
+    return () => cancelAnimationFrame(frame);
+  }, [isPlaybackPlaying, playbackCommandCount, playbackSpeed]);
 
   // Load background preview image when URL changes
   useEffect(() => {
@@ -583,7 +618,10 @@ export default function CanvasWorkspace({
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
 
+        let commandOffset = 0;
         for (const lc of compiledLayers) {
+          const layerCommandOffset = commandOffset;
+          commandOffset += lc.stitches.length;
           if (!lc.hasStitches) continue;
 
           if (is3D) {
@@ -605,30 +643,65 @@ export default function CanvasWorkspace({
             ctx.lineWidth = Math.max(0.8, threadWidthPx * 0.46) / pxPerMm;
             ctx.stroke(lc.highlightPath);
           } else {
-            // Jumps/Trims (subtle low-opacity dashed guide)
-            ctx.save();
-            ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
-            ctx.lineWidth = 0.6 / pxPerMm;
-            ctx.setLineDash([3 / pxPerMm, 3 / pxPerMm]);
-            ctx.stroke(lc.jumpPath);
-            ctx.restore();
-
-            // Stitches
-            ctx.strokeStyle = lc.colorHex;
-            ctx.lineWidth = line2DWidthPx / pxPerMm;
-            ctx.stroke(lc.stitchPath);
-
-            // Needle penetrations when zoomed in (>= 220%) with subtle opacity
-            if (zoomPct >= 220 && lc.needleDots.length > 0) {
-              const dotSize = 1.4 / pxPerMm;
-              const half = dotSize * 0.5;
-              ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
-              ctx.beginPath();
-              for (let i = 0; i < lc.needleDots.length; i++) {
-                const pt = lc.needleDots[i];
-                ctx.rect(pt.x - half, pt.y - half, dotSize, dotSize);
+            if (playbackPosition === null) {
+              // Static preview uses the cached full-design paths.
+              ctx.save();
+              ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+              ctx.lineWidth = 0.6 / pxPerMm;
+              ctx.setLineDash([3 / pxPerMm, 3 / pxPerMm]);
+              ctx.stroke(lc.jumpPath);
+              ctx.restore();
+              ctx.strokeStyle = lc.colorHex;
+              ctx.lineWidth = line2DWidthPx / pxPerMm;
+              ctx.stroke(lc.stitchPath);
+              if (zoomPct >= 220 && lc.needleDots.length > 0) {
+                const dotSize = 1.4 / pxPerMm;
+                const half = dotSize * 0.5;
+                ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
+                ctx.beginPath();
+                for (const pt of lc.needleDots) {
+                  ctx.rect(pt.x - half, pt.y - half, dotSize, dotSize);
+                }
+                ctx.fill();
               }
-              ctx.fill();
+            } else {
+              // Reveal stitches in machine order, including jump travel, as
+              // the playback cursor advances through the layer sequence.
+              const visibleCommands = Math.min(
+                lc.stitches.length,
+                Math.max(0, Math.floor(playbackPosition - layerCommandOffset))
+              );
+              const sewnPath = new Path2D();
+              const travelPath = new Path2D();
+              for (let i = 1; i < visibleCommands; i++) {
+                const prev = lc.stitches[i - 1];
+                const curr = lc.stitches[i];
+                const path = curr.type === "jump" || curr.type === "trim" ? travelPath : sewnPath;
+                path.moveTo(prev.x, prev.y);
+                path.lineTo(curr.x, curr.y);
+              }
+              ctx.save();
+              ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+              ctx.lineWidth = 0.6 / pxPerMm;
+              ctx.setLineDash([3 / pxPerMm, 3 / pxPerMm]);
+              ctx.stroke(travelPath);
+              ctx.restore();
+              ctx.strokeStyle = lc.colorHex;
+              ctx.lineWidth = line2DWidthPx / pxPerMm;
+              ctx.stroke(sewnPath);
+
+              if (visibleCommands > 0) {
+                const current = lc.stitches[visibleCommands - 1];
+                if (current.type !== "trim" && current.type !== "color_change" && current.type !== "end") {
+                  ctx.fillStyle = lc.colorHex;
+                  ctx.strokeStyle = "#ffffff";
+                  ctx.lineWidth = 0.35 / pxPerMm;
+                  ctx.beginPath();
+                  ctx.arc(current.x, current.y, 0.9 / pxPerMm, 0, Math.PI * 2);
+                  ctx.fill();
+                  ctx.stroke();
+                }
+              }
             }
           }
         }
@@ -701,6 +774,7 @@ export default function CanvasWorkspace({
     targetWidthMm,
     targetHeightMm,
     compiledLayers,
+    playbackPosition,
     zoomPct,
     pan,
     pxPerMm,
@@ -998,6 +1072,23 @@ export default function CanvasWorkspace({
   }, [zoomPct, pan]);
 
   const t = TRANSLATIONS[locale].canvas;
+  const displayedCommandPosition = playbackPosition ?? playbackCommandCount;
+  const playedStitchCount = useMemo(() => {
+    if (playbackPosition === null || !digitizedDesign) {
+      return digitizedDesign?.totalStitches ?? 0;
+    }
+    let remaining = Math.floor(playbackPosition);
+    let count = 0;
+    for (const layer of digitizedDesign.layers) {
+      const limit = Math.min(remaining, layer.stitches.length);
+      for (let i = 0; i < limit; i++) {
+        if (layer.stitches[i].type === "stitch") count++;
+      }
+      remaining -= limit;
+      if (remaining <= 0) break;
+    }
+    return count;
+  }, [digitizedDesign, playbackPosition]);
 
   return (
     <div className="relative flex-1 flex flex-col bg-slate-100 overflow-hidden">
@@ -1092,6 +1183,71 @@ export default function CanvasWorkspace({
           </div>
         )}
       </div>
+
+      {viewMode === "2d_stitch" && playbackCommandCount > 0 && (
+        <div className="h-12 shrink-0 border-t border-slate-200 bg-white px-3 flex items-center gap-3">
+          <button
+            type="button"
+            aria-label={isPlaybackPlaying ? (locale === "vi" ? "Tạm dừng" : "Pause") : (locale === "vi" ? "Phát mô phỏng" : "Play simulation")}
+            title={isPlaybackPlaying ? (locale === "vi" ? "Tạm dừng" : "Pause") : (locale === "vi" ? "Phát mô phỏng" : "Play simulation")}
+            onClick={() => {
+              if (isPlaybackPlaying) {
+                setIsPlaybackPlaying(false);
+                return;
+              }
+              let startAt = playbackPosition ?? 0;
+              if (startAt >= playbackCommandCount) startAt = 0;
+              playbackPositionRef.current = startAt;
+              setPlaybackPosition(startAt);
+              setIsPlaybackPlaying(true);
+            }}
+            className="h-8 w-8 shrink-0 rounded-full bg-blue-600 text-white flex items-center justify-center hover:bg-blue-700"
+          >
+            {isPlaybackPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-[1px]" />}
+          </button>
+          <button
+            type="button"
+            aria-label={locale === "vi" ? "Phát lại từ đầu" : "Restart playback"}
+            title={locale === "vi" ? "Phát lại từ đầu" : "Restart playback"}
+            onClick={() => {
+              setIsPlaybackPlaying(false);
+              playbackPositionRef.current = 0;
+              setPlaybackPosition(0);
+            }}
+            className="h-8 w-8 shrink-0 rounded flex items-center justify-center text-slate-500 hover:bg-slate-100"
+          >
+            <RotateCcw className="h-4 w-4" />
+          </button>
+          <input
+            aria-label={locale === "vi" ? "Vị trí phát mũi thêu" : "Stitch playback position"}
+            type="range"
+            min={0}
+            max={playbackCommandCount}
+            step={1}
+            value={displayedCommandPosition}
+            onChange={(event) => {
+              const position = Number(event.target.value);
+              setIsPlaybackPlaying(false);
+              playbackPositionRef.current = position;
+              setPlaybackPosition(position);
+            }}
+            className="min-w-12 flex-1 accent-blue-600"
+          />
+          <span className="min-w-[118px] text-right font-mono text-[11px] text-slate-600">
+            {playedStitchCount.toLocaleString()} / {(digitizedDesign?.totalStitches ?? 0).toLocaleString()}
+          </span>
+          <select
+            aria-label={locale === "vi" ? "Tốc độ mô phỏng" : "Playback speed"}
+            value={playbackSpeed}
+            onChange={(event) => setPlaybackSpeed(Number(event.target.value))}
+            className="h-8 rounded border border-slate-200 bg-white px-2 text-xs text-slate-700"
+          >
+            {[1, 2, 4, 8].map((speed) => (
+              <option key={speed} value={speed}>{speed}×</option>
+            ))}
+          </select>
+        </div>
+      )}
     </div>
   );
 }

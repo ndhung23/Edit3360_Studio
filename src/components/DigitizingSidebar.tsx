@@ -19,6 +19,9 @@ interface DigitizingSidebarProps {
   digitizeProgress: number;
   selectedCount: number;
   objectCount: number;
+  maxThreadColors: number;
+  onMaxThreadColorsChange: (count: number) => void;
+  onRedetectColors: () => void;
   onConfigChange: (next: DigitizingGlobalConfig) => void;
   onImportFile: (file: File) => void;
   onDigitize: () => void;
@@ -66,6 +69,9 @@ export default function DigitizingSidebar({
   digitizeProgress,
   selectedCount,
   objectCount,
+  maxThreadColors,
+  onMaxThreadColorsChange,
+  onRedetectColors,
   onConfigChange,
   onImportFile,
   onDigitize,
@@ -207,6 +213,32 @@ export default function DigitizingSidebar({
                 className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
+          </div>
+          <div className="mt-3 border-t border-slate-100 pt-2.5">
+            <div className="flex items-center justify-between">
+              <label htmlFor="thread-colors" className="text-[11px] text-slate-500">
+                {locale === "vi" ? "Số màu chỉ tối đa" : "Maximum thread colors"}
+              </label>
+              <span className="text-[11px] font-mono text-slate-600">{maxThreadColors}</span>
+            </div>
+            <input
+              id="thread-colors"
+              type="range"
+              min={2}
+              max={15}
+              step={1}
+              value={maxThreadColors}
+              onChange={(event) => onMaxThreadColorsChange(Number(event.target.value))}
+              className="mt-1 w-full accent-blue-600"
+            />
+            <button
+              type="button"
+              onClick={onRedetectColors}
+              disabled={isTracing || isDigitizing}
+              className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {locale === "vi" ? "Áp dụng và tách lại màu" : "Apply and re-detect colors"}
+            </button>
           </div>
         </section>
 

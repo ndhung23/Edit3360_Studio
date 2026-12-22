@@ -136,6 +136,101 @@ describe("Digitizing Engine & Binary Exporters (.DST / .PES)", () => {
     expect(pecOffset).toBe(48);
     expect(pesBuf.subarray(pecOffset, pecOffset + 3).toString("ascii")).toBe("LA:");
   });
+
+  it("drops zero-distance sewn records after DST coordinate rounding", () => {
+    const dstBuf = exportDstBuffer({
+      name: "Rounded duplicates",
+      widthMm: 1,
+      heightMm: 1,
+      totalStitches: 3,
+      colorChanges: 0,
+      layers: [{
+        layerId: "duplicates",
+        layerName: "Duplicates",
+        colorHex: "#000000",
+        stitches: [
+          { x: 0.2, y: 0, type: "stitch" },
+          { x: 0.21, y: 0.01, type: "stitch" },
+          { x: 0.4, y: 0, type: "stitch" },
+        ],
+      }],
+    });
+
+    const sewn = decodeDstBuffer(dstBuf).commands.filter((command) => command.type === "stitch");
+    expect(sewn).toHaveLength(2);
+    expect(sewn[0].x).not.toBe(sewn[1].x);
+    expect(sewn[0].y).toBe(sewn[1].y);
+  });
+
+  it("cleans sub-0.3mm interior stitches while retaining run endpoints", () => {
+    const runLayer: Layer = {
+      id: "l-run-clean",
+      name: "Short Run",
+      visible: true,
+      locked: false,
+      order: 0,
+      threadColor: { hex: "#000000", name: "Black" },
+      stitchConfig: {
+        style: "running",
+        angleDeg: 0,
+        densityMm: 0.4,
+        stitchLengthMm: 3.8,
+        pullCompMm: 0,
+        underlay: false,
+      },
+    };
+    const runObject: VectorObject = {
+      id: "o-run-clean",
+      name: "Short Run",
+      layerId: runLayer.id,
+      type: "polyline",
+      geometry: { outer: [{ x: 0, y: 0 }, { x: 0.1, y: 0 }, { x: 1, y: 0 }], holes: [] },
+      fillColor: "#000000",
+    };
+
+    const design = digitizeDesign(
+      [runLayer],
+      [runObject],
+      { targetWidthMm: 90, defaultStyle: "auto", fullnessMm: 0 },
+      "Micro Stitch Cleanup"
+    );
+    const sewn = design.layers[0].stitches.filter((stitch) => stitch.type === "stitch");
+    expect(sewn).toHaveLength(2);
+    expect(sewn[0]).toMatchObject({ x: 0, y: 0 });
+    expect(sewn[1]).toMatchObject({ x: 1, y: 0 });
+  });
+
+  it("samples running stitches by cumulative arc length and preserves sharp corners", () => {
+    const runLayer: Layer = {
+      ...layer1,
+      id: "l-arc-run",
+      name: "Arc Length Run",
+      stitchConfig: { ...layer1.stitchConfig, style: "running", stitchLengthMm: 2, underlay: false },
+    };
+    const runObject: VectorObject = {
+      id: "o-arc-run",
+      name: "Cornered Path",
+      layerId: runLayer.id,
+      type: "polyline",
+      geometry: { outer: [{ x: 0, y: 0 }, { x: 0.1, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 5 }], holes: [] },
+      fillColor: "#2563eb",
+      role: "border",
+    };
+
+    const design = digitizeDesign(
+      [runLayer],
+      [runObject],
+      { targetWidthMm: 90, defaultStyle: "auto", fullnessMm: 0 },
+      "Arc Length Running"
+    );
+    const sewn = design.layers[0].stitches.filter((stitch) => stitch.type === "stitch");
+
+    expect(sewn.some((stitch) => Math.abs(stitch.x - 5) < 1e-6 && Math.abs(stitch.y) < 1e-6)).toBe(true);
+    expect(sewn[sewn.length - 1]).toMatchObject({ x: 5, y: 5 });
+    for (let i = 1; i < sewn.length; i++) {
+      expect(Math.hypot(sewn[i].x - sewn[i - 1].x, sewn[i].y - sewn[i - 1].y)).toBeLessThanOrEqual(2.001);
+    }
+  });
 });
 
 describe("Raster Tracer", () => {
@@ -175,6 +270,46 @@ describe("Raster Tracer", () => {
 
     expect(result.layers.length).toBe(2);
     expect(result.layers.some((l) => l.threadColor.hex === "#ffffff")).toBe(true);
+  });
+
+  it("leaves a dominant enclosed white fabric region unstitched on a dark canvas", async () => {
+    const svgMock = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+      <rect width="120" height="120" fill="#000000"/>
+      <rect x="22" y="22" width="76" height="76" rx="28" fill="#ffffff"/>
+      <circle cx="60" cy="60" r="14" fill="#dc2626"/>
+    </svg>`;
+    const pngBuf = await sharp(Buffer.from(svgMock)).png().toBuffer();
+
+    const result = await traceRasterToVectors(pngBuf, {
+      targetWidthMm: 90,
+      maxColors: 4,
+      ignoreWhiteBg: true,
+    });
+
+    expect(result.layers.some((layer) => layer.threadColor.hex === "#ffffff")).toBe(false);
+    expect(result.layers.some((layer) => layer.threadColor.hex === "#dc2626")).toBe(true);
+  });
+
+  it("omits a large black-outlined white fabric area on transparency but keeps a small white detail", async () => {
+    const svgMock = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+      <rect x="12" y="12" width="96" height="96" rx="24" fill="#000000"/>
+      <rect x="20" y="20" width="80" height="80" rx="18" fill="#ffffff"/>
+      <circle cx="60" cy="60" r="12" fill="#dc2626"/>
+      <circle cx="110" cy="110" r="5" fill="#ffffff"/>
+    </svg>`;
+    const pngBuf = await sharp(Buffer.from(svgMock)).png().toBuffer();
+
+    const result = await traceRasterToVectors(pngBuf, {
+      targetWidthMm: 90,
+      maxColors: 4,
+      ignoreWhiteBg: true,
+    });
+
+    const whiteLayer = result.layers.find((layer) => layer.threadColor.hex === "#ffffff");
+    expect(whiteLayer).toBeDefined();
+    const whiteDetails = result.objects.filter((object) => object.layerId === whiteLayer?.id);
+    expect(whiteDetails.length).toBeGreaterThan(0);
+    expect(whiteDetails.reduce((area, object) => area + polygonAreaMm2(object.geometry.outer), 0)).toBeLessThan(80);
   });
 });
 
@@ -299,6 +434,59 @@ describe("Embroidery Standards: Auto-Split Serif Blocks & <= 12.7mm Stitch Limit
         expect(segLen).toBeLessThanOrEqual(OPTIMAL_MAX_STITCH_MM);
       }
     }
+  });
+
+  it("keeps both satin column directions across a branched T shape", () => {
+    const tLayer: Layer = {
+      id: "l-t-satin",
+      name: "Branched Satin",
+      visible: true,
+      locked: false,
+      order: 0,
+      threadColor: { hex: "#dc2626", name: "Red" },
+      stitchConfig: {
+        style: "satin",
+        angleDeg: 0,
+        densityMm: 0.35,
+        stitchLengthMm: 3.5,
+        pullCompMm: 0,
+        underlay: false,
+      },
+    };
+    const tShape: VectorObject = {
+      id: "o-t-satin",
+      name: "Branched T Column",
+      layerId: tLayer.id,
+      type: "polygon",
+      geometry: {
+        outer: [
+          { x: -12, y: -12 }, { x: 12, y: -12 }, { x: 12, y: -8 },
+          { x: 2, y: -8 }, { x: 2, y: 12 }, { x: -2, y: 12 },
+          { x: -2, y: -8 }, { x: -12, y: -8 },
+        ],
+        holes: [],
+      },
+      fillColor: "#dc2626",
+      role: "border",
+    };
+
+    const design = digitizeDesign(
+      [tLayer],
+      [tShape],
+      { targetWidthMm: 90, defaultStyle: "satin", fullnessMm: 0 },
+      "Branched Satin T"
+    );
+    const sewn = design.layers[0].stitches.filter((stitch) => stitch.type === "stitch");
+    let crossHorizontalArm = false;
+    let crossVerticalStem = false;
+    for (let i = 1; i < sewn.length; i++) {
+      const dx = Math.abs(sewn[i].x - sewn[i - 1].x);
+      const dy = Math.abs(sewn[i].y - sewn[i - 1].y);
+      if (dy >= 2.0 && dx < 1.5) crossHorizontalArm = true;
+      if (dx >= 2.0 && dy < 1.5) crossVerticalStem = true;
+    }
+    expect(crossHorizontalArm).toBe(true);
+    expect(crossVerticalStem).toBe(true);
   });
 
   it("decomposes an H polygon at T-junctions with seam overlap and per-block angles", () => {
@@ -551,5 +739,58 @@ describe("Embroidery Standards: Auto-Split Serif Blocks & <= 12.7mm Stitch Limit
     expect(longSegs.length).toBeGreaterThan(20);
     const aligned = longSegs.filter((d) => Math.abs(d - 35) < 3 || Math.abs(d - 215) < 3);
     expect(aligned.length / longSegs.length).toBeGreaterThan(0.9);
+  });
+
+  it("fills wide polygons with holes cleanly in explicit Satin mode without jumping across holes on every row", () => {
+    const outer = createEllipsePolygon(0, 0, 16, 12, 48);
+    const hole = createEllipsePolygon(0, 0, 5, 4, 24);
+    const hatDiff = booleanOp("difference", [outer], [hole]);
+    expect(hatDiff).toHaveLength(1);
+
+    const layer: Layer = {
+      id: "l-wide-satin",
+      name: "Wide Satin Fill",
+      visible: true,
+      locked: false,
+      order: 0,
+      threadColor: { hex: "#dc2626", name: "Red" },
+      stitchConfig: {
+        style: "satin",
+        angleDeg: 45,
+        densityMm: 0.38,
+        stitchLengthMm: 3.8,
+        pullCompMm: 0.4,
+        pushCompMm: -0.1,
+        underlay: false,
+      },
+    };
+    const obj: VectorObject = {
+      id: "o-wide-satin",
+      name: "Hat Dome",
+      layerId: "l-wide-satin",
+      type: "polygon",
+      role: "fill",
+      geometry: hatDiff[0],
+      fillColor: "#dc2626",
+    };
+
+    const design = digitizeDesign(
+      [layer],
+      [obj],
+      { targetWidthMm: 90, defaultStyle: "satin", fullnessMm: 1.0 },
+      "Wide Satin Hole Test"
+    );
+    const stitches = design.layers[0].stitches;
+    const sewn = stitches.filter((s) => s.type === "stitch");
+    const jumps = stitches.filter((s) => s.type === "jump");
+
+    expect(sewn.length).toBeGreaterThan(150);
+    // MonotoneSection grouping should keep jumps minimal (only between disconnected sections), not per-row
+    expect(jumps.length).toBeLessThan(10);
+    // Verify full bounding coverage across left, right, top, bottom of the dome
+    const xs = sewn.map((s) => s.x);
+    const ys = sewn.map((s) => s.y);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(28);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(20);
   });
 });

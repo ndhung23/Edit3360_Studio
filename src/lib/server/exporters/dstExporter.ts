@@ -80,7 +80,10 @@ export function exportDstBuffer(design: DigitizedDesign): Buffer {
       const dx = targetX - curX;
       const dy = targetY - curY;
 
-      if (dx === 0 && dy === 0 && cmd.type === "jump") continue;
+      // DST coordinates have 0.1 mm precision. A distinct source point can
+      // round onto the previous needle position; emitting it as a sewn record
+      // creates a zero-length penetration that does not move the machine.
+      if (dx === 0 && dy === 0 && (cmd.type === "jump" || cmd.type === "stitch")) continue;
 
       emitDelta(dx, dy, cmd.type === "jump" || cmd.type === "trim");
       curX = targetX;

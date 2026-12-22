@@ -300,18 +300,29 @@ export function polygonAreaMm2(points: Point2D[]): number {
   return Math.abs(Clipper.area(toPath64(points))) / (CLIPPER_SCALE * CLIPPER_SCALE);
 }
 
+function pointInRing(pt: Point2D, ring: Point2D[]): boolean {
+  const n = ring.length;
+  if (n < 3) return false;
+  let inside = false;
+  const x = pt.x;
+  const y = pt.y;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = ring[i].x;
+    const yi = ring[i].y;
+    const xj = ring[j].x;
+    const yj = ring[j].y;
+    if ((yi > y) !== (yj > y)) {
+      const xInt = ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+      if (x < xInt) inside = !inside;
+    }
+  }
+  return inside;
+}
+
 export function isPointInShape(pt: Point2D, shape: PolygonShape): boolean {
-  if (shape.outer.length < 3) return false;
-  const p64 = new Point64(
-    Math.round(pt.x * CLIPPER_SCALE),
-    Math.round(pt.y * CLIPPER_SCALE)
-  );
-  const outerRes = Clipper.pointInPolygon(p64, toPath64(shape.outer));
-  if (outerRes === 2) return false; // outside
+  if (!pointInRing(pt, shape.outer)) return false;
   for (const hole of shape.holes) {
-    if (hole.length < 3) continue;
-    const holeRes = Clipper.pointInPolygon(p64, toPath64(hole));
-    if (holeRes === 1) return false; // inside hole
+    if (pointInRing(pt, hole)) return false;
   }
   return true;
 }
@@ -975,14 +986,10 @@ export function autoSplitComplexPolygon(
  * Subtracts wide upper-layer shapes (inset by `cuttingOverlapMm` so a safe overlap margin remains)
  * from lower fill shapes, preventing double-thick stitching while ignoring thin borders (< 2.0mm).
  */
-export function removeUnderlyingOverlaps(
-  targetShape: PolygonShape,
+export function buildOverlapCutterPaths(
   upperShapes: PolygonShape[],
-  cuttingOverlapMm = 0.55,
-  minFragmentAreaMm2 = 1.0
-): PolygonShape[] {
-  if (upperShapes.length === 0) return [targetShape];
-
+  cuttingOverlapMm = 0.55
+): Paths64 {
   const cutterPaths = new Paths64();
   for (const up of upperShapes) {
     let area = polygonAreaMm2(up.outer);
@@ -1012,12 +1019,57 @@ export function removeUnderlyingOverlaps(
       }
     }
   }
+  if (cutterPaths.length === 0) return cutterPaths;
+  return Clipper.Union(cutterPaths, undefined, FillRule.NonZero);
+}
 
-  if (cutterPaths.length === 0) return [targetShape];
+export function removeUnderlyingOverlaps(
+  targetShape: PolygonShape,
+  upperShapes: PolygonShape[],
+  cuttingOverlapMm = 0.55,
+  minFragmentAreaMm2 = 1.0,
+  precomputedCutters?: Paths64
+): PolygonShape[] {
+  const allCutters =
+    precomputedCutters ??
+    (upperShapes.length > 0
+      ? buildOverlapCutterPaths(upperShapes, cuttingOverlapMm)
+      : new Paths64());
+
+  if (allCutters.length === 0) return [targetShape];
+
+  // Bounding-box filter: skip Clipper.Difference against cutters that don't overlap targetShape
+  let tMinX = Infinity, tMinY = Infinity, tMaxX = -Infinity, tMaxY = -Infinity;
+  for (const p of targetShape.outer) {
+    if (p.x < tMinX) tMinX = p.x;
+    if (p.y < tMinY) tMinY = p.y;
+    if (p.x > tMaxX) tMaxX = p.x;
+    if (p.y > tMaxY) tMaxY = p.y;
+  }
+  const sMinX = tMinX * CLIPPER_SCALE;
+  const sMinY = tMinY * CLIPPER_SCALE;
+  const sMaxX = tMaxX * CLIPPER_SCALE;
+  const sMaxY = tMaxY * CLIPPER_SCALE;
+
+  const overlappingCutters = new Paths64();
+  for (const path of allCutters) {
+    let cMinX = Infinity, cMinY = Infinity, cMaxX = -Infinity, cMaxY = -Infinity;
+    for (const pt of path) {
+      if (pt.x < cMinX) cMinX = pt.x;
+      if (pt.y < cMinY) cMinY = pt.y;
+      if (pt.x > cMaxX) cMaxX = pt.x;
+      if (pt.y > cMaxY) cMaxY = pt.y;
+    }
+    if (cMaxX >= sMinX && cMinX <= sMaxX && cMaxY >= sMinY && cMinY <= sMaxY) {
+      overlappingCutters.push(path);
+    }
+  }
+
+  if (overlappingCutters.length === 0) return [targetShape];
 
   const diff = Clipper.Difference(
     shapeToPaths64(targetShape),
-    cutterPaths,
+    overlappingCutters,
     FillRule.NonZero
   );
   const res = paths64ToShapes(diff).filter(

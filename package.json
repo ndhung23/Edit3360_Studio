@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "benchmark": "vite-node --config vitest.config.ts scripts/benchmark-training.ts"
   },
   "dependencies": {
     "cfb": "^1.2.2",

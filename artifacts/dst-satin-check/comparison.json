@@ -1,0 +1,395 @@
+{
+  "input": "png_goc.png",
+  "targetWidthMm": 90,
+  "maxColors": 4,
+  "requestedStyle": "satin",
+  "note": "Color order is known from DST change commands; DST does not preserve reliable thread RGB names.",
+  "current": {
+    "name": "output_hientai.dst",
+    "header": {
+      "LA": "right 6",
+      "ST": "16783",
+      "CO": "3",
+      "+X": "448",
+      "-X": "442",
+      "+Y": "484",
+      "-Y": "380",
+      "AX": "+    0",
+      "AY": "+    0",
+      "MX": "+    0",
+      "MY": "+    0",
+      "PD": "******"
+    },
+    "records": 16783,
+    "stitches": 14270,
+    "jumps": 2510,
+    "colorChanges": 3,
+    "boundsMm": [
+      89,
+      86.4
+    ],
+    "meanLengthMm": 2.344,
+    "medianLengthMm": 2.062,
+    "p90LengthMm": 5.22,
+    "maxLengthMm": 6.56,
+    "under03mm": 129,
+    "jumpDistanceMm": 19146.7,
+    "occupiedGridCellsAt2mm": 1289,
+    "directionLengthBy15deg": [
+      3263.5,
+      2331.8,
+      1931.7,
+      2094.3,
+      1844.2,
+      2151.5,
+      2830.9,
+      1816.9,
+      8321,
+      2510.4,
+      2311.1,
+      2044.5
+    ],
+    "colorBlocks": [
+      {
+        "colorOrder": 1,
+        "stitches": 4483,
+        "jumps": 1755,
+        "meanLengthMm": 2.219,
+        "directionLengthBy15deg": [
+          491.2,
+          404.1,
+          223.9,
+          217.1,
+          206.5,
+          194.3,
+          374.3,
+          286.9,
+          6870,
+          421.4,
+          149.5,
+          106.4
+        ]
+      },
+      {
+        "colorOrder": 2,
+        "stitches": 4682,
+        "jumps": 442,
+        "meanLengthMm": 2.603,
+        "directionLengthBy15deg": [
+          1548.4,
+          883.7,
+          962.7,
+          1172.8,
+          810,
+          863.6,
+          803.8,
+          549.2,
+          694.1,
+          1465.5,
+          1454.9,
+          980.5
+        ]
+      },
+      {
+        "colorOrder": 3,
+        "stitches": 706,
+        "jumps": 72,
+        "meanLengthMm": 2.31,
+        "directionLengthBy15deg": [
+          256.8,
+          174.5,
+          201.1,
+          97.3,
+          45.2,
+          87.1,
+          302.1,
+          93.3,
+          125.6,
+          68.5,
+          60.1,
+          119.1
+        ]
+      },
+      {
+        "colorOrder": 4,
+        "stitches": 4399,
+        "jumps": 241,
+        "meanLengthMm": 2.202,
+        "directionLengthBy15deg": [
+          967.1,
+          869.5,
+          544,
+          607.1,
+          782.5,
+          1006.4,
+          1350.6,
+          887.5,
+          631.3,
+          555,
+          646.5,
+          838.5
+        ]
+      }
+    ]
+  },
+  "reference": {
+    "name": "output_can.DST",
+    "header": {
+      "LA": "ORD_2026",
+      "ST": "8105",
+      "CO": "3",
+      "+X": "334",
+      "-X": "565",
+      "+Y": "346",
+      "-Y": "529",
+      "AX": "-  134",
+      "AY": "+  178",
+      "MX": "+    0",
+      "MY": "+    0",
+      "PD": "******"
+    },
+    "records": 8104,
+    "stitches": 8071,
+    "jumps": 30,
+    "colorChanges": 3,
+    "boundsMm": [
+      90,
+      87.6
+    ],
+    "meanLengthMm": 2.267,
+    "medianLengthMm": 2.309,
+    "p90LengthMm": 3.77,
+    "maxLengthMm": 6.986,
+    "under03mm": 20,
+    "jumpDistanceMm": 109,
+    "occupiedGridCellsAt2mm": 822,
+    "directionLengthBy15deg": [
+      1904.1,
+      1234.3,
+      1038.2,
+      953.5,
+      1407.3,
+      1349,
+      1468.1,
+      953,
+      1522.8,
+      3780.1,
+      1123.2,
+      1565.6
+    ],
+    "colorBlocks": [
+      {
+        "colorOrder": 1,
+        "stitches": 1467,
+        "jumps": 3,
+        "meanLengthMm": 2.865,
+        "directionLengthBy15deg": [
+          342.7,
+          175.1,
+          157.1,
+          140,
+          283.7,
+          33.7,
+          28.4,
+          60.4,
+          592.6,
+          2014.7,
+          108.2,
+          265.8
+        ]
+      },
+      {
+        "colorOrder": 2,
+        "stitches": 719,
+        "jumps": 6,
+        "meanLengthMm": 2.022,
+        "directionLengthBy15deg": [
+          187.7,
+          56.3,
+          105.1,
+          65.4,
+          92.3,
+          175,
+          173.9,
+          66,
+          70.8,
+          84.6,
+          66.4,
+          310.3
+        ]
+      },
+      {
+        "colorOrder": 3,
+        "stitches": 4746,
+        "jumps": 11,
+        "meanLengthMm": 2.246,
+        "directionLengthBy15deg": [
+          1274,
+          974,
+          749.4,
+          715,
+          994.2,
+          1099,
+          1202,
+          781.3,
+          557.2,
+          611.1,
+          831.2,
+          869.1
+        ]
+      },
+      {
+        "colorOrder": 4,
+        "stitches": 1139,
+        "jumps": 10,
+        "meanLengthMm": 1.743,
+        "directionLengthBy15deg": [
+          99.7,
+          28.8,
+          26.6,
+          33.1,
+          37.1,
+          41.2,
+          63.9,
+          45.2,
+          302.2,
+          1069.7,
+          117.4,
+          120.3
+        ]
+      }
+    ]
+  },
+  "generated": {
+    "name": "output_new.dst",
+    "header": {
+      "LA": "output_new",
+      "ST": "10895",
+      "CO": "3",
+      "+X": "448",
+      "-X": "442",
+      "+Y": "483",
+      "-Y": "380",
+      "AX": "+    0",
+      "AY": "+    0",
+      "MX": "+    0",
+      "MY": "+    0",
+      "PD": "******"
+    },
+    "records": 10895,
+    "stitches": 10331,
+    "jumps": 561,
+    "colorChanges": 3,
+    "boundsMm": [
+      89,
+      86.3
+    ],
+    "meanLengthMm": 2.524,
+    "medianLengthMm": 2.309,
+    "p90LengthMm": 4.58,
+    "maxLengthMm": 6.551,
+    "under03mm": 32,
+    "jumpDistanceMm": 2878.4,
+    "occupiedGridCellsAt2mm": 823,
+    "directionLengthBy15deg": [
+      2314.5,
+      1993.8,
+      2214.9,
+      1897.1,
+      1524.7,
+      2272.6,
+      2717.9,
+      2042.3,
+      3049.5,
+      1973.9,
+      1802.2,
+      2273.3
+    ],
+    "colorBlocks": [
+      {
+        "colorOrder": 1,
+        "stitches": 4335,
+        "jumps": 283,
+        "meanLengthMm": 2.584,
+        "directionLengthBy15deg": [
+          806.5,
+          836.8,
+          1136.8,
+          954.1,
+          387.2,
+          739,
+          991.2,
+          763.5,
+          1716.1,
+          971.5,
+          916.6,
+          982.5
+        ]
+      },
+      {
+        "colorOrder": 2,
+        "stitches": 730,
+        "jumps": 44,
+        "meanLengthMm": 2.086,
+        "directionLengthBy15deg": [
+          290,
+          99.5,
+          124.5,
+          125,
+          87.1,
+          111.1,
+          206.4,
+          153.1,
+          108.2,
+          62.8,
+          45.6,
+          109.1
+        ]
+      },
+      {
+        "colorOrder": 3,
+        "stitches": 726,
+        "jumps": 31,
+        "meanLengthMm": 3.737,
+        "directionLengthBy15deg": [
+          260,
+          202.4,
+          483,
+          339.9,
+          129.1,
+          55.3,
+          105.1,
+          195,
+          483,
+          251.7,
+          59.5,
+          149.1
+        ]
+      },
+      {
+        "colorOrder": 4,
+        "stitches": 4540,
+        "jumps": 203,
+        "meanLengthMm": 2.343,
+        "directionLengthBy15deg": [
+          958,
+          855.1,
+          470.5,
+          478.1,
+          921.4,
+          1367.3,
+          1415.2,
+          930.7,
+          742.1,
+          687.8,
+          780.6,
+          1032.5
+        ]
+      }
+    ]
+  },
+  "tracer": {
+    "layers": 4,
+    "objects": 22
+  }
+}
