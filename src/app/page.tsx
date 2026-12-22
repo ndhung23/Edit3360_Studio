@@ -91,6 +91,7 @@ export default function StudioPage() {
   const [digitizedDesign, setDigitizedDesign] = useState<DigitizedDesign | null>(null);
   const [isTracing, setIsTracing] = useState(false);
   const [isDigitizing, setIsDigitizing] = useState(false);
+  const [digitizeProgress, setDigitizeProgress] = useState(0);
   const [isAiOpen, setIsAiOpen] = useState(false);
   const [isAiRunning, setIsAiRunning] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -358,6 +359,32 @@ export default function StudioPage() {
       return;
     }
 
+    if (file.name.toLowerCase().endsWith(".dst")) {
+      setIsTracing(true);
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const res = await fetch("/api/import/dst", { method: "POST", body: form });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "DST import failed");
+
+        setLayers(data.layers ?? []);
+        setObjects(data.objects ?? []);
+        setActiveLayerId(data.layers?.[0]?.id ?? "");
+        setSelectedObjectIds([]);
+        setDigitizedDesign(data.digitizedDesign ?? null);
+        setViewMode(data.digitizedDesign ? "3d_trueview" : "vector");
+        setStatusMessage(
+          `DST: ${data.digitizedDesign?.totalStitches?.toLocaleString() ?? 0} stitches • ${data.layers?.length ?? 0} colors`
+        );
+      } catch (err) {
+        setStatusMessage(toFriendlyErrorMessage(err, "import_emb", locale));
+      } finally {
+        setIsTracing(false);
+      }
+      return;
+    }
+
     if (file.name.toLowerCase().endsWith(".svg") || file.type === "image/svg+xml") {
       try {
         const text = await file.text();
@@ -418,20 +445,35 @@ export default function StudioPage() {
   const handleDigitize = async () => {
     if (objects.length === 0) return;
     setIsDigitizing(true);
+    setDigitizeProgress(0);
     setStatusMessage(null);
     try {
-      const res = await fetch("/api/digitize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await new Promise<DigitizedDesign>((resolve, reject) => {
+        const worker = new Worker(new URL("../workers/digitize.worker.ts", import.meta.url));
+        worker.onmessage = (event: MessageEvent) => {
+          const message = event.data;
+          if (message.type === "progress") {
+            setDigitizeProgress(message.progress);
+          } else if (message.type === "done") {
+            setDigitizeProgress(100);
+            worker.terminate();
+            resolve(message.design as DigitizedDesign);
+          } else if (message.type === "error") {
+            worker.terminate();
+            reject(new Error(message.message));
+          }
+        };
+        worker.onerror = (event) => {
+          worker.terminate();
+          reject(new Error(event.message || "Digitizing worker failed"));
+        };
+        worker.postMessage({
           layers,
           objects,
           config: { ...config, scaleToTarget: true },
           name: designName,
-        }),
+        });
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Digitizing failed");
 
       setDigitizedDesign(data);
       if (viewMode === "vector" || viewMode === "original") {
@@ -446,6 +488,7 @@ export default function StudioPage() {
           objects,
           config,
           totalStitches: data.totalStitches ?? 0,
+          digitizedDesign: data,
         })
       );
       setStatusMessage(
@@ -454,6 +497,7 @@ export default function StudioPage() {
     } catch (err) {
       setStatusMessage(toFriendlyErrorMessage(err, "digitize", locale));
     } finally {
+      window.setTimeout(() => setDigitizeProgress(0), 700);
       setIsDigitizing(false);
     }
   };
@@ -862,6 +906,7 @@ export default function StudioPage() {
             config={config}
             isTracing={isTracing}
             isDigitizing={isDigitizing}
+            digitizeProgress={digitizeProgress}
             selectedCount={selectedObjectIds.length}
             objectCount={objects.length}
             onConfigChange={setConfig}
@@ -1125,6 +1170,7 @@ export default function StudioPage() {
               objects,
               config,
               totalStitches: digitizedDesign?.totalStitches ?? 0,
+              digitizedDesign,
             })
           );
           setStatusMessage(t.history.savedToast);
@@ -1138,8 +1184,8 @@ export default function StudioPage() {
             setActiveLayerId(item.layers[0].id);
           }
           setSelectedObjectIds([]);
-          setDigitizedDesign(null);
-          setViewMode("vector");
+          setDigitizedDesign(item.digitizedDesign ?? null);
+          setViewMode(item.digitizedDesign ? "3d_trueview" : "vector");
           setIsHistoryOpen(false);
           setStatusMessage(t.history.loadedToast(item.name));
         }}

@@ -16,6 +16,7 @@ interface DigitizingSidebarProps {
   config: DigitizingGlobalConfig;
   isTracing: boolean;
   isDigitizing: boolean;
+  digitizeProgress: number;
   selectedCount: number;
   objectCount: number;
   onConfigChange: (next: DigitizingGlobalConfig) => void;
@@ -62,6 +63,7 @@ export default function DigitizingSidebar({
   config,
   isTracing,
   isDigitizing,
+  digitizeProgress,
   selectedCount,
   objectCount,
   onConfigChange,
@@ -129,7 +131,7 @@ export default function DigitizingSidebar({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".svg,.png,.jpg,.jpeg,.webp,.emb,image/svg+xml,image/png,image/jpeg,image/webp"
+              accept=".svg,.png,.jpg,.jpeg,.webp,.emb,.dst,image/svg+xml,image/png,image/jpeg,image/webp"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -352,7 +354,7 @@ export default function DigitizingSidebar({
           className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
         >
           <Sparkles className="w-4 h-4" />
-          {isDigitizing ? t.digitizing : t.startDigitizing}
+          {isDigitizing ? `${t.digitizing} ${digitizeProgress}%` : t.startDigitizing}
         </button>
       </div>
     </aside>

@@ -1,5 +1,6 @@
 import type {
   DigitizingGlobalConfig,
+  DigitizedDesign,
   Layer,
   VectorObject,
 } from "@/types/embroidery";
@@ -13,6 +14,7 @@ export interface DesignHistoryItem {
   objects: VectorObject[];
   config: DigitizingGlobalConfig;
   totalStitches: number;
+  digitizedDesign?: DigitizedDesign | null;
 }
 
 const HISTORY_KEY = "edit3360_design_history";

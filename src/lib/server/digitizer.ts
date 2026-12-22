@@ -722,6 +722,12 @@ function generateSatinFill(
   const mainBranches = branches.filter((b) => b.length >= 3);
   const activeBranches = mainBranches.length > 0 ? mainBranches : branches;
 
+  // A branched medial axis does not define a reliable pair of satin rails.
+  // Use a coverage fill for complex junctions to avoid holes between branches.
+  if (activeBranches.length > 2) {
+    return generateTatamiFill(shape, cfg);
+  }
+
   // Resample each branch at fine step and apply Fractional Spacing + Multi-Level Shortening
   const spacing = Math.max(0.22, Math.min(0.42, cfg.densityMm));
   const fineStep = spacing * 0.5;
@@ -884,21 +890,11 @@ function generateSatinFill(
       const r0 = rungs[rIdx];
       const r1 = rungs[rIdx + 1];
 
-      let railA: Point2D[] = [r0.hitA.pt, r1.hitA.pt];
-      if (r0.hitA.ringIdx === r1.hitA.ringIdx) {
-        const arcA = extractRingArc(allRings[r0.hitA.ringIdx], r0.hitA.u, r1.hitA.u);
-        if (arcA.length >= 2 && polylineLength(arcA) <= dist(r0.hitA.pt, r1.hitA.pt) * 2.4 + 0.5) {
-          railA = arcA;
-        }
-      }
-
-      let railB: Point2D[] = [r0.hitB.pt, r1.hitB.pt];
-      if (r0.hitB.ringIdx === r1.hitB.ringIdx) {
-        const arcB = extractRingArc(allRings[r0.hitB.ringIdx], r0.hitB.u, r1.hitB.u);
-        if (arcB.length >= 2 && polylineLength(arcB) <= dist(r0.hitB.pt, r1.hitB.pt) * 2.4 + 0.5) {
-          railB = arcB;
-        }
-      }
+      // Interpolate matched cross-sections directly. Following polygon contour
+      // arcs here makes the needle walk along the edge and can join unrelated
+      // branches at concave corners (the bad rail-like artifacts in the preview).
+      const railA: Point2D[] = [r0.hitA.pt, r1.hitA.pt];
+      const railB: Point2D[] = [r0.hitB.pt, r1.hitB.pt];
 
       const lenA = polylineLength(railA);
       const lenB = polylineLength(railB);
@@ -913,7 +909,7 @@ function generateSatinFill(
         const pA = samplePolylineAtFraction(railA, frac);
         const pB = samplePolylineAtFraction(railB, frac);
         const totalW = dist(pA, pB);
-        if (totalW >= 0.25 && totalW <= 14.0 && (totalW <= 1.2 || isSegmentInsideShape(pA, pB, shape))) {
+        if (totalW >= 0.25 && totalW <= 14.0 && isSegmentInsideShape(pA, pB, shape)) {
           selected.push({ pA, pB, totalW });
         }
       }
@@ -985,14 +981,14 @@ function generateSatinFill(
         continue;
       }
 
-      // Multi-split wide satin stitches so no single crossing exceeds machine limit (<= 6.5mm split)
+      // Split long satin crossings along the same stitch path. These are
+      // machine-safe intermediate penetrations, not extra zigzag excursions.
       const segLen = dist(lastPt, targetPt);
       const splitLimit = Math.min(AUTO_SPLIT_SATIN_LEN_MM, OPTIMAL_MAX_STITCH_MM);
       if (segLen > splitLimit) {
-        const segs = Math.ceil(segLen / splitLimit);
-        const phaseShift = ((sIdx % 3) - 1) * 0.06;
-        for (let k = 1; k < segs; k++) {
-          const t = Math.max(0.1, Math.min(0.9, k / segs + phaseShift));
+        const parts = Math.ceil(segLen / splitLimit);
+        for (let k = 1; k < parts; k++) {
+          const t = k / parts;
           stitches.push({
             x: lastPt.x + (targetPt.x - lastPt.x) * t,
             y: lastPt.y + (targetPt.y - lastPt.y) * t,
@@ -1045,7 +1041,8 @@ export function digitizeDesign(
   layers: Layer[],
   objects: VectorObject[],
   config: DigitizingGlobalConfig,
-  designName = "Edit3360 Studio"
+  designName = "Edit3360 Studio",
+  onProgress?: (progress: number) => void
 ): DigitizedDesign {
   const sortedLayers = [...layers]
     .filter((l) => l.visible)
@@ -1093,7 +1090,10 @@ export function digitizeDesign(
   for (let layerIdx = 0; layerIdx < sortedLayers.length; layerIdx++) {
     const layer = sortedLayers[layerIdx];
     const layerObjs = workingObjects.filter((o) => o.layerId === layer.id);
-    if (layerObjs.length === 0) continue;
+    if (layerObjs.length === 0) {
+      onProgress?.(Math.round(((layerIdx + 1) / Math.max(1, sortedLayers.length)) * 95));
+      continue;
+    }
 
     // Collect upper-layer polygon shapes for Wilcom-style "Remove Underlying Stitching"
     const upperShapes: PolygonShape[] = [];
@@ -1157,6 +1157,13 @@ export function digitizeDesign(
           layer.stitchConfig.pushCompMm ??
           -0.1,
       };
+
+      // Image tracing labels small details separately from fills and outlines.
+      // Keep those compact islands as satin; auto width heuristics alone often
+      // choose tatami for tiny bow knots, eyes, and nose details.
+      if (cfg.style === "auto" && obj.role === "detail") {
+        cfg.style = "satin";
+      }
 
       if (obj.type === "polyline") {
         const runCmds = generateRunningPolyline(obj.geometry.outer, cfg.stitchLengthMm, false);
@@ -1307,11 +1314,13 @@ export function digitizeDesign(
         stitches: layerStitches,
       });
     }
+    onProgress?.(Math.round(((layerIdx + 1) / Math.max(1, sortedLayers.length)) * 95));
   }
 
   const widthMm = maxX > minX ? Number((maxX - minX).toFixed(2)) : 0;
   const heightMm = maxY > minY ? Number((maxY - minY).toFixed(2)) : 0;
 
+  onProgress?.(100);
   return {
     name: designName,
     widthMm,
