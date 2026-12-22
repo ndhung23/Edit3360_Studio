@@ -383,6 +383,27 @@ export async function traceRasterToVectors(
   const cornersMatch =
     cornerColors.filter((c) => colorDistSq(c, bgRef) < 28 * 28).length >= 3;
 
+  // When a dark flat background surrounds a large white interior region, that
+  // region is commonly the garment/fabric (for example a white face on a black
+  // logo canvas), not a thread color. Keep small white details, but omit white
+  // fabric-sized areas so the stitch plan leaves the cloth visible.
+  let whiteForegroundPixels = 0;
+  if (ignoreWhiteBg && !hasAlphaBg && cornersMatch) {
+    for (let i = 0; i < w * h; i++) {
+      if (data[i * 4 + 3] < 128) continue;
+      const r = data[i * 4];
+      const g = data[i * 4 + 1];
+      const b = data[i * 4 + 2];
+      if (r >= 238 && g >= 238 && b >= 238) whiteForegroundPixels++;
+    }
+  }
+  const omitLargeWhiteFabric =
+    ignoreWhiteBg &&
+    !hasAlphaBg &&
+    cornersMatch &&
+    (bgRef.r + bgRef.g + bgRef.b) / 3 < 96 &&
+    whiteForegroundPixels / (w * h) >= 0.18;
+
   // Flood-fill exterior background from image borders so enclosed interior colors are preserved
   const bgMask = new Uint8Array(w * h);
   if (ignoreWhiteBg && !hasAlphaBg && cornersMatch) {
@@ -435,6 +456,7 @@ export async function traceRasterToVectors(
       const r = data[i * 4];
       const g = data[i * 4 + 1];
       const b = data[i * 4 + 2];
+      if (omitLargeWhiteFabric && r >= 238 && g >= 238 && b >= 238) continue;
       const rgb = { r, g, b };
       fgPixels.push(rgb);
       fgIndices.push(i);

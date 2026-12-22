@@ -563,6 +563,10 @@ function generateSatinFill(
   cfg: LayerStitchConfig,
   includeCenterUnderlay = false
 ): StitchCommand[] {
+  const fallback = () =>
+    cfg.style === "satin"
+      ? generateSatinScanlineFallback(shape, cfg)
+      : generateTatamiFill(shape, cfg);
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -715,7 +719,7 @@ function generateSatinFill(
   }
 
   if (branches.length === 0) {
-    return generateTatamiFill(shape, cfg);
+    return fallback();
   }
 
   // Prune 1-point spurs only so short outline segments are preserved
@@ -725,7 +729,7 @@ function generateSatinFill(
   // A branched medial axis does not define a reliable pair of satin rails.
   // Use a coverage fill for complex junctions to avoid holes between branches.
   if (activeBranches.length > 2) {
-    return generateTatamiFill(shape, cfg);
+    return fallback();
   }
 
   // Resample each branch at fine step and apply Fractional Spacing + Multi-Level Shortening
@@ -1003,7 +1007,7 @@ function generateSatinFill(
   }
 
   if (stitches.length < 4 || (totalRays > 8 && wideRays / totalRays > 0.4)) {
-    return generateTatamiFill(shape, cfg);
+    return fallback();
   }
   return stitches;
 }
