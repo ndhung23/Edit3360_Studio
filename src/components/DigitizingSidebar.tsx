@@ -6,8 +6,10 @@ import type {
   ClipperBooleanOp,
   DigitizingGlobalConfig,
   FabricPreset,
+  GarmentPreset,
   StitchStyle,
 } from "@/types/embroidery";
+import { GARMENT_PRESET_DEFAULTS } from "@/types/embroidery";
 
 import { TRANSLATIONS, type Locale } from "@/lib/i18n";
 
@@ -308,6 +310,101 @@ export default function DigitizingSidebar({
               );
             })}
           </div>
+        </section>
+
+        {/* 4b. Garment Presets & Stitch Texture */}
+        <section className="pt-2 border-t border-slate-100 space-y-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+            {locale === "vi" ? "Preset sản phẩm & Khóa mũi" : "Garment Preset & Tie-In"}
+          </h2>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                { id: "tshirt", label: locale === "vi" ? "Áo thun" : "T-Shirt" },
+                { id: "cap", label: locale === "vi" ? "Mũ / Vải dày" : "Cap / Heavy" },
+                { id: "patch", label: locale === "vi" ? "Patch / Huy hiệu" : "Patch" },
+                { id: "terry", label: locale === "vi" ? "Khăn lông" : "Terry / Towel" },
+              ] as { id: GarmentPreset; label: string }[]
+            ).map((gp) => {
+              const active = config.garmentPreset === gp.id;
+              const def = GARMENT_PRESET_DEFAULTS[gp.id];
+              return (
+                <button
+                  key={gp.id}
+                  onClick={() =>
+                    onConfigChange({
+                      ...config,
+                      garmentPreset: active ? undefined : gp.id,
+                      fabricPreset: def.fabricPreset,
+                      fullnessMm: def.pullCompMm,
+                    })
+                  }
+                  className={`text-[11px] py-1.5 px-2 rounded-lg border font-medium ${
+                    active
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  {gp.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-[11px]">
+            <div>
+              <label className="text-slate-500 block mb-0.5">
+                {locale === "vi" ? "Bước lệch Tatami" : "Row Offset"}
+              </label>
+              <input
+                type="number"
+                step={0.05}
+                min={0.05}
+                max={0.95}
+                value={config.rowOffset ?? 0.33}
+                onChange={(e) =>
+                  onConfigChange({
+                    ...config,
+                    rowOffset: Math.max(0.05, Math.min(0.95, Number(e.target.value) || 0.33)),
+                  })
+                }
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-slate-500 block mb-0.5">
+                {locale === "vi" ? "Độ tự nhiên" : "Randomize"}
+              </label>
+              <input
+                type="number"
+                step={0.02}
+                min={0}
+                max={0.5}
+                value={config.randomize ?? 0.08}
+                onChange={(e) =>
+                  onConfigChange({
+                    ...config,
+                    randomize: Math.max(0, Math.min(0.5, Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={config.tieIn !== false}
+              onChange={(e) =>
+                onConfigChange({
+                  ...config,
+                  tieIn: e.target.checked,
+                  tieOff: e.target.checked,
+                })
+              }
+              className="rounded border-slate-300"
+            />
+            {locale === "vi" ? "Khóa mũi đầu/cuối (Tie-In / Tie-Off)" : "Lock Stitches (Tie-In / Tie-Off)"}
+          </label>
         </section>
 
         {/* 5. Clipper2 Vector Tools */}

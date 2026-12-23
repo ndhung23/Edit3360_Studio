@@ -1003,8 +1003,9 @@ export function buildOverlapCutterPaths(
       area -= polygonAreaMm2(h);
     }
     const avgW = perim > 1e-3 ? (2 * Math.max(0, area)) / perim : 0;
-    // Ignore thin Satin borders/details (< 2.0mm wide) or tiny accents (< 6.0mm^2)
-    if (avgW < 2.0 || area < 6.0) continue;
+    // Ignore narrow Satin borders/emblems (< 4.0mm wide) or small details (< 25mm^2)
+    // so underlying fills stay solid beneath thin emblems and never show white gaps.
+    if (avgW < 4.0 || area < 25.0) continue;
 
     // Inset cutter by cuttingOverlapMm so underlying fill stays tucked under the edge
     const insetCutters = applyDirectionalPullPush(

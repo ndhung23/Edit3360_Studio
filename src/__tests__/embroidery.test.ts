@@ -24,6 +24,12 @@ import {
 } from "@/lib/server/exporters/dstExporter";
 import { exportPesBuffer } from "@/lib/server/exporters/pesExporter";
 import { traceRasterToVectors } from "@/lib/server/rasterTracer";
+import { deltaE2000, matchThreadSpools } from "@/lib/threadCatalog";
+import {
+  auditDesignIssues,
+  computeProductionStats,
+  validateDstBuffer,
+} from "@/lib/server/stitchOptimizer";
 import type { Layer, VectorObject } from "@/types/embroidery";
 
 describe("Clipper2 Operations", () => {
@@ -792,5 +798,56 @@ describe("Embroidery Standards: Auto-Split Serif Blocks & <= 12.7mm Stitch Limit
     const ys = sewn.map((s) => s.y);
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(28);
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(20);
+  });
+
+  it("matches thread spools via CIEDE2000 and audits long jumps & production stats", () => {
+    const identical = deltaE2000({ r: 214, g: 0, b: 25 }, { r: 214, g: 0, b: 25 });
+    expect(identical).toBeCloseTo(0, 4);
+
+    const nearRed = deltaE2000({ r: 214, g: 0, b: 25 }, { r: 218, g: 5, b: 28 });
+    expect(nearRed).toBeLessThan(6.0);
+
+    const match = matchThreadSpools("#d60019");
+    expect(match.primary.brand).toBe("Madeira");
+    expect(match.primary.code).toBe("1147");
+    expect(match.alternatives.length).toBeGreaterThanOrEqual(1);
+
+    const mockDesign = {
+      name: "Audit Test",
+      widthMm: 50,
+      heightMm: 20,
+      totalStitches: 5,
+      colorChanges: 0,
+      layers: [
+        {
+          layerId: "l1",
+          layerName: "Red",
+          colorHex: "#d60019",
+          stitches: [
+            { x: 0, y: 0, type: "jump" as const },
+            { x: 0, y: 0, type: "stitch" as const },
+            { x: 5, y: 0, type: "stitch" as const },
+            { x: 30, y: 0, type: "jump" as const },
+            { x: 30, y: 0, type: "stitch" as const },
+            { x: 35, y: 0, type: "stitch" as const },
+          ],
+        },
+      ],
+    };
+
+    const issues = auditDesignIssues(mockDesign);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].type).toBe("long_jump");
+    expect(issues[0].distanceMm).toBe(25);
+
+    const stats = computeProductionStats(mockDesign);
+    expect(stats.estMinutes).toBeGreaterThanOrEqual(1);
+    expect(stats.threadMeters).toBeGreaterThan(0);
+    expect(stats.jumpCount).toBe(2);
+
+    const dstBuf = exportDstBuffer(mockDesign);
+    const val = validateDstBuffer(dstBuf);
+    expect(val.valid).toBe(true);
+    expect(val.hasEndRecord).toBe(true);
   });
 });

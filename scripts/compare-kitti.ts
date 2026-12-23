@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import sharp from "sharp";
-import { decodeDstBuffer } from "../src/lib/server/exporters/dstExporter";
+import { decodeDstBuffer, exportDstBuffer } from "../src/lib/server/exporters/dstExporter";
+import { validateDstBuffer } from "../src/lib/server/stitchOptimizer";
 import { traceRasterToVectors } from "../src/lib/server/rasterTracer";
 import { digitizeDesign } from "../src/lib/server/digitizer";
 import type { StitchCommand } from "../src/types/embroidery";
@@ -122,7 +123,19 @@ async function main() {
     console.log(`\nStyle=${style}: totalStitches=${design.totalStitches}, size=${design.widthMm}x${design.heightMm}mm, layers=${design.layers.length}`);
     design.layers.forEach((l, i) => console.log(`  Gen Layer ${i + 1} (${l.colorHex}):`, analyzeLayer(l.stitches)));
 
-    const genSvg = cmdsToSvg(design.layers.map((l) => ({ color: l.colorHex, cmds: l.stitches })), 600);
+    const dstOutBuf = exportDstBuffer(design);
+    const dstOutPath = `D:/project_diff/thieu/training_data/kitti_generated_${style}.dst`;
+    fs.writeFileSync(dstOutPath, dstOutBuf);
+    const validation = validateDstBuffer(dstOutBuf);
+    console.log(`  DST Validation (${style}):`, validation);
+
+    const genSvg = cmdsToSvg(
+      design.layers.map((l) => ({
+        color: l.colorHex.toLowerCase() === "#fcfcfc" || l.colorHex.toLowerCase() === "#ffffff" ? "#60a5fa" : l.colorHex,
+        cmds: l.stitches,
+      })),
+      600
+    );
     const dstSvg = cmdsToSvg(dstLayers, 600);
     const genPng = await sharp(Buffer.from(genSvg)).png().toBuffer();
     const dstPng = await sharp(Buffer.from(dstSvg)).png().toBuffer();

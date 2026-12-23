@@ -15,6 +15,8 @@ import {
   shapesToPaths64,
   toPath64,
 } from "@/lib/clipperService";
+import { computeAdaptiveFillAngleDeg } from "@/lib/server/stitchOptimizer";
+import { deltaE2000, matchThreadSpools } from "@/lib/threadCatalog";
 
 export interface RasterTraceOptions {
   targetWidthMm?: number;
@@ -55,7 +57,10 @@ function quantizeCoreColors(
   interiorPixels: RGB[],
   k: number
 ): { centroids: RGB[]; labels: Int32Array } {
-  const sample = interiorPixels.length >= 20 ? interiorPixels : allFgPixels;
+  const rawSample = interiorPixels.length >= 20 ? interiorPixels : allFgPixels;
+  // Subsample large high-res images during K-Means iterations for fast (<150ms) convergence
+  const stride = Math.max(1, Math.floor(rawSample.length / 40000));
+  const sample = stride > 1 ? rawSample.filter((_, idx) => idx % stride === 0) : rawSample;
   const sn = sample.length;
   const n = allFgPixels.length;
   const labels = new Int32Array(n);
@@ -110,10 +115,10 @@ function quantizeCoreColors(
     }
   }
 
-  // Merge close centroids (< 36 RGB distance)
+  // Merge perceptually close centroids (CIELAB ΔE2000 < 6.0)
   const merged: RGB[] = [];
   for (let c = 0; c < actualK; c++) {
-    const exists = merged.some((m) => colorDistSq(centroids[c], m) < 36 * 36);
+    const exists = merged.some((m) => deltaE2000(centroids[c], m) < 6.0);
     if (!exists) {
       merged.push(centroids[c]);
     }
@@ -342,11 +347,11 @@ export async function traceRasterToVectors(
   const minAreaMm2 = options.minAreaMm2 ?? 0.65;
   const overlapMm = options.overlapMm ?? 0.35;
 
-  // Resize with Mitchell kernel (no Lanczos ringing) for crisp text & serifs
+  // Resize with Mitchell kernel up to 1800px for crisp small emblems & lettering
   const resized = sharp(imageBuffer)
     .resize({
-      width: 900,
-      height: 900,
+      width: 1800,
+      height: 1800,
       fit: "inside",
       withoutEnlargement: true,
       kernel: sharp.kernel.mitchell,
@@ -752,14 +757,20 @@ export async function traceRasterToVectors(
 
   for (let layerOrder = 0; layerOrder < tracedClusters.length; layerOrder++) {
     const cluster = tracedClusters[layerOrder];
+    const spoolMatch = matchThreadSpools(cluster.hex);
     const layerId = `layer-${layerOrder + 1}-${Date.now()}`;
     layers.push({
       id: layerId,
-      name: `Color ${layerOrder + 1} (${cluster.hex})`,
+      name: `Color ${layerOrder + 1} (${spoolMatch.primary.name})`,
       visible: true,
       locked: false,
       order: layerOrder,
-      threadColor: { hex: cluster.hex, name: cluster.hex },
+      threadColor: {
+        hex: cluster.hex,
+        code: spoolMatch.primary.code,
+        brand: spoolMatch.primary.brand,
+        name: spoolMatch.primary.name,
+      },
       stitchConfig: {
         style: "auto",
         angleDeg: 45 + (layerOrder % 4) * 30,
@@ -770,6 +781,10 @@ export async function traceRasterToVectors(
         overlapMm,
         shorteningEnabled: true,
         fractionalSpacing: 0.2,
+        rowOffset: 0.33,
+        randomize: 0.08,
+        tieIn: true,
+        tieOff: true,
         underlay: true,
       },
     });
@@ -804,6 +819,9 @@ export async function traceRasterToVectors(
         fillColor: cluster.hex,
         role: shapeRole,
         overlapApplied: shapeRole !== "border" && layerOrder < tracedClusters.length - 1,
+        ...(shapeRole === "fill"
+          ? { stitchOverride: { angleDeg: computeAdaptiveFillAngleDeg(shape, layerOrder) } }
+          : {}),
       });
     }
   }

@@ -10,8 +10,22 @@ import {
   ArrowUp,
   ArrowDown,
   Trash2,
+  ChevronDown,
+  ChevronRight,
+  Sparkles,
+  AlertTriangle,
+  Copy,
+  Wand2,
 } from "lucide-react";
-import type { Layer, StitchStyle, VectorObject } from "@/types/embroidery";
+import type {
+  Layer,
+  ObjectRole,
+  SequenceMode,
+  StitchIssue,
+  StitchStyle,
+  VectorObject,
+} from "@/types/embroidery";
+import { matchThreadSpools } from "@/lib/threadCatalog";
 
 import { TRANSLATIONS, type Locale } from "@/lib/i18n";
 
@@ -30,7 +44,15 @@ interface LayersPanelProps {
   onMoveLayer: (layerId: string, dir: -1 | 1) => void;
   onDeleteLayer: (layerId: string) => void;
   onUpdateObject: (obj: VectorObject) => void;
+  onUpdateObjects?: (updater: (prev: VectorObject[]) => VectorObject[]) => void;
+  onSelectObjects?: (ids: string[]) => void;
   onExtractHole: (objectId: string, holeIndex: number) => void;
+  onDigitize?: () => void;
+  sequenceMode?: SequenceMode;
+  onSequenceModeChange?: (mode: SequenceMode) => void;
+  onOptimiseDesign?: () => void;
+  onMergeSimilarLayers?: () => void;
+  issues?: StitchIssue[];
 }
 
 const PRESET_THREAD_COLORS = [
@@ -61,11 +83,23 @@ export default function LayersPanel({
   onMoveLayer,
   onDeleteLayer,
   onUpdateObject,
+  onUpdateObjects,
+  onSelectObjects,
   onExtractHole,
+  onDigitize,
+  sequenceMode = "closest_join",
+  onSequenceModeChange,
+  onOptimiseDesign,
+  onMergeSimilarLayers,
+  issues = [],
 }: LayersPanelProps) {
   const sortedLayers = [...layers].sort((a, b) => a.order - b.order);
   const [draftColors, setDraftColors] = useState<Record<string, string>>({});
   const [showColorBlocks, setShowColorBlocks] = useState(true);
+  const [showThreadsToBuy, setShowThreadsToBuy] = useState(false);
+  const [showIssues, setShowIssues] = useState(false);
+  const [copiedThreads, setCopiedThreads] = useState(false);
+  const [expandedLayerIds, setExpandedLayerIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setDraftColors((prev) => {
@@ -83,26 +117,167 @@ export default function LayersPanel({
     return /^#[0-9a-fA-F]{6}$/.test(withHash) ? withHash.toLowerCase() : fallback;
   };
   const activeLayer = layers.find((l) => l.id === activeLayerId);
-  const selectedObj =
-    selectedObjectIds.length === 1
-      ? objects.find((o) => o.id === selectedObjectIds[0])
-      : undefined;
+  const selectedObjs = objects.filter((o) => selectedObjectIds.includes(o.id));
+  const selectedObj = selectedObjs.length === 1 ? selectedObjs[0] : undefined;
+  const primarySelectedObj = selectedObjs[0];
+  const primaryObjLayer = primarySelectedObj
+    ? layers.find((l) => l.id === primarySelectedObj.layerId)
+    : activeLayer;
+
+  const updateSelectedObjs = (
+    updater: (obj: VectorObject) => VectorObject
+  ) => {
+    if (selectedObjs.length === 0) return;
+    if (onUpdateObjects) {
+      const idSet = new Set(selectedObjectIds);
+      onUpdateObjects((prev) => prev.map((o) => (idSet.has(o.id) ? updater(o) : o)));
+    } else if (selectedObj) {
+      onUpdateObject(updater(selectedObj));
+    }
+  };
   const t = TRANSLATIONS[locale].layers;
 
   return (
     <aside className="w-full md:w-76 bg-white md:border-l border-slate-200 flex flex-col h-full overflow-hidden shrink-0">
       {/* Header */}
-      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-1">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700 truncate">
           {t.title}
         </h2>
-        <button
-          onClick={onAddLayer}
-          className="text-xs px-2 py-1 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 font-medium flex items-center gap-1"
-        >
-          <Plus className="w-3.5 h-3.5" /> {t.add}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onMergeSimilarLayers && layers.length > 1 && (
+            <button
+              title={locale === "vi" ? "Gộp các màu chỉ gần giống nhau (ΔE < 6)" : "Merge similar colors (ΔE < 6)"}
+              onClick={onMergeSimilarLayers}
+              className="text-[11px] px-1.5 py-1 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 font-medium"
+            >
+              ΔE Merge
+            </button>
+          )}
+          <button
+            onClick={onAddLayer}
+            className="text-xs px-2 py-1 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 font-medium flex items-center gap-1"
+          >
+            <Plus className="w-3.5 h-3.5" /> {t.add}
+          </button>
+        </div>
       </div>
+
+      {/* Auto-Sequence, Optimise & Issues Bar */}
+      {(onOptimiseDesign || onSequenceModeChange || issues.length > 0) && (
+        <div className="px-4 py-2 border-b border-slate-200 bg-amber-50/40 space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            {onSequenceModeChange && (
+              <select
+                value={sequenceMode}
+                onChange={(e) => onSequenceModeChange(e.target.value as SequenceMode)}
+                className="flex-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700"
+                title={locale === "vi" ? "Thứ tự chạy kim" : "Auto-Sequence mode"}
+              >
+                <option value="closest_join">{locale === "vi" ? "Thứ tự: Gần nhất" : "Seq: Closest Join"}</option>
+                <option value="inside_out">{locale === "vi" ? "Thứ tự: Trong → Ngoài" : "Seq: Inside → Out"}</option>
+                <option value="by_color">{locale === "vi" ? "Thứ tự: Theo màu" : "Seq: By Color"}</option>
+              </select>
+            )}
+            {onOptimiseDesign && (
+              <button
+                onClick={onOptimiseDesign}
+                className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0"
+              >
+                <Wand2 className="w-3 h-3" />
+                {locale === "vi" ? "Tối ưu" : "Optimise"}
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between text-[11px]">
+            <button
+              type="button"
+              onClick={() => setShowThreadsToBuy((v) => !v)}
+              className="text-blue-700 hover:underline font-medium"
+            >
+              {locale === "vi" ? `Chỉ cần mua (${sortedLayers.length})` : `Threads (${sortedLayers.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowIssues((v) => !v)}
+              className={`flex items-center gap-1 font-medium ${
+                issues.length > 0 ? "text-amber-700" : "text-emerald-700"
+              }`}
+            >
+              <AlertTriangle className="w-3 h-3" />
+              {issues.length > 0
+                ? `${issues.length} ${locale === "vi" ? "cảnh báo" : "issues"}`
+                : locale === "vi"
+                  ? "0 lỗi"
+                  : "0 issues"}
+            </button>
+          </div>
+
+          {showThreadsToBuy && sortedLayers.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg p-2 space-y-1 max-h-32 overflow-y-auto">
+              <div className="flex items-center justify-between pb-1 border-b border-slate-100">
+                <span className="text-[10px] font-semibold text-slate-600">
+                  Madeira / Isacord / Brother
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = sortedLayers
+                      .map((l, i) => {
+                        const m = matchThreadSpools(l.threadColor.hex);
+                        const alts = m.alternatives.map((a) => `${a.brand} ${a.code}`).join(" · ");
+                        return `${i + 1}. ${m.primary.name} — ${m.primary.brand} ${m.primary.code} (${alts})`;
+                      })
+                      .join("\n");
+                    navigator.clipboard?.writeText(text);
+                    setCopiedThreads(true);
+                    setTimeout(() => setCopiedThreads(false), 1500);
+                  }}
+                  className="text-[10px] text-blue-600 hover:underline flex items-center gap-0.5"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                  {copiedThreads ? "Copied" : "Copy"}
+                </button>
+              </div>
+              {sortedLayers.map((l, i) => {
+                const m = matchThreadSpools(l.threadColor.hex);
+                return (
+                  <div key={l.id} className="flex items-center gap-1.5 text-[10px]">
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm border border-slate-300 shrink-0"
+                      style={{ backgroundColor: l.threadColor.hex }}
+                    />
+                    <span className="font-medium text-slate-800 truncate">
+                      {i + 1}. {m.primary.name}
+                    </span>
+                    <span className="text-slate-500 font-mono ml-auto shrink-0">
+                      {m.primary.brand} {m.primary.code}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {showIssues && (
+            <div className="bg-white border border-amber-200 rounded-lg p-2 space-y-1 max-h-28 overflow-y-auto text-[10px]">
+              {issues.length === 0 ? (
+                <div className="text-emerald-700">
+                  {locale === "vi" ? "Không phát hiện jump dài (>12mm)." : "No long jumps (>12mm) detected."}
+                </div>
+              ) : (
+                issues.slice(0, 15).map((iss) => (
+                  <div key={iss.id} className="text-amber-800 flex items-center justify-between gap-1">
+                    <span className="truncate">{iss.layerName}</span>
+                    <span className="font-mono shrink-0">{iss.distanceMm}mm jump</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Thread Thickness & Color Blocks */}
       <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/80 space-y-2.5">
@@ -332,20 +507,83 @@ export default function LayersPanel({
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  <button
+                    title={locale === "vi" ? "Hiện/ẩn danh sách thành phần" : "Toggle shapes"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedLayerIds((prev) => ({
+                        ...prev,
+                        [layer.id]: !prev[layer.id],
+                      }));
+                    }}
+                    className="p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    {expandedLayerIds[layer.id] ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
                 </div>
               </div>
+
+              {expandedLayerIds[layer.id] && (
+                <div className="mt-2 pt-2 border-t border-slate-100 space-y-1 max-h-36 overflow-y-auto">
+                  {objects
+                    .filter((o) => o.layerId === layer.id)
+                    .map((obj) => {
+                      const isSel = selectedObjectIds.includes(obj.id);
+                      const effStyle = obj.stitchOverride?.style ?? layer.stitchConfig.style;
+                      const effAngle = obj.stitchOverride?.angleDeg ?? layer.stitchConfig.angleDeg;
+                      return (
+                        <div
+                          key={obj.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!onSelectObjects) return;
+                            if (e.shiftKey) {
+                              onSelectObjects(
+                                isSel
+                                  ? selectedObjectIds.filter((id) => id !== obj.id)
+                                  : [...selectedObjectIds, obj.id]
+                              );
+                            } else {
+                              onSelectObjects([obj.id]);
+                            }
+                          }}
+                          className={`flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer ${
+                            isSel
+                              ? "bg-blue-600 text-white font-medium"
+                              : "bg-white hover:bg-slate-100 text-slate-700 border border-slate-100"
+                          }`}
+                        >
+                          <span className="truncate">{obj.name}</span>
+                          <span
+                            className={`text-[9px] font-mono px-1 rounded ${
+                              isSel ? "bg-blue-500 text-white" : "bg-slate-100 text-slate-500"
+                            }`}
+                          >
+                            {(obj.role ?? "auto").toUpperCase()} • {effStyle.toUpperCase()} • {effAngle}°
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
             </div>
           );
         })}
       </div>
 
-      {/* Selected Object & Holes Inspector */}
-      {selectedObj && (
-        <div className="p-3.5 border-t border-slate-200 bg-blue-50/40 space-y-2.5 text-xs">
-          <div className="font-semibold text-blue-900 flex items-center justify-between">
+      {/* Selected Object(s) & Holes Inspector */}
+      {primarySelectedObj && (
+        <div className="p-3.5 border-t border-slate-200 bg-blue-50/40 space-y-2.5 text-xs max-h-[46%] overflow-y-auto">
+          <div className="font-semibold text-blue-900 flex items-center justify-between gap-2">
             <span className="truncate">{t.objectInspector}</span>
-            <span className="text-[10px] font-mono text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">
-              {selectedObj.name}
+            <span className="text-[10px] font-mono text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded shrink-0">
+              {selectedObjs.length === 1
+                ? primarySelectedObj.name
+                : `${selectedObjs.length} ${t.shapes}`}
             </span>
           </div>
 
@@ -355,13 +593,15 @@ export default function LayersPanel({
                 {t.stitchType}
               </label>
               <select
-                value={selectedObj.stitchOverride?.style ?? ""}
+                value={primarySelectedObj.stitchOverride?.style ?? ""}
                 onChange={(e) => {
                   const val = e.target.value as StitchStyle | "";
-                  const nextOverride = { ...(selectedObj.stitchOverride ?? {}) };
-                  if (val === "") delete nextOverride.style;
-                  else nextOverride.style = val;
-                  onUpdateObject({ ...selectedObj, stitchOverride: nextOverride });
+                  updateSelectedObjs((obj) => {
+                    const nextOverride = { ...(obj.stitchOverride ?? {}) };
+                    if (val === "") delete nextOverride.style;
+                    else nextOverride.style = val;
+                    return { ...obj, stitchOverride: nextOverride };
+                  });
                 }}
                 className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
               >
@@ -374,6 +614,27 @@ export default function LayersPanel({
             </div>
             <div>
               <label className="text-[11px] text-slate-600 block mb-0.5">
+                {locale === "vi" ? "Loại vùng (Role)" : "Region Role"}
+              </label>
+              <select
+                value={primarySelectedObj.role ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value as ObjectRole | "";
+                  updateSelectedObjs((obj) => ({
+                    ...obj,
+                    role: val === "" ? undefined : val,
+                  }));
+                }}
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              >
+                <option value="">{t.styleAuto}</option>
+                <option value="fill">{locale === "vi" ? "Mảng tô (Fill)" : "Fill"}</option>
+                <option value="border">{locale === "vi" ? "Viền (Border)" : "Border"}</option>
+                <option value="detail">{locale === "vi" ? "Chi tiết (Detail)" : "Detail"}</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
                 {t.angle}
               </label>
               <input
@@ -381,21 +642,155 @@ export default function LayersPanel({
                 min={0}
                 max={180}
                 value={
-                  selectedObj.stitchOverride?.angleDeg ??
-                  activeLayer?.stitchConfig.angleDeg ??
+                  primarySelectedObj.stitchOverride?.angleDeg ??
+                  primaryObjLayer?.stitchConfig.angleDeg ??
                   45
                 }
-                onChange={(e) =>
-                  onUpdateObject({
-                    ...selectedObj,
+                onChange={(e) => {
+                  const deg = Math.max(0, Math.min(180, Number(e.target.value) || 0));
+                  updateSelectedObjs((obj) => ({
+                    ...obj,
                     stitchOverride: {
-                      ...(selectedObj.stitchOverride ?? {}),
-                      angleDeg: Number(e.target.value) || 0,
+                      ...(obj.stitchOverride ?? {}),
+                      angleDeg: deg,
                     },
-                  })
-                }
+                  }));
+                }}
                 className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
               />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
+                {t.density}
+              </label>
+              <input
+                type="number"
+                step={0.05}
+                min={0.2}
+                max={2.0}
+                value={
+                  primarySelectedObj.stitchOverride?.densityMm ??
+                  primaryObjLayer?.stitchConfig.densityMm ??
+                  0.35
+                }
+                onChange={(e) => {
+                  const val = Math.max(0.2, Math.min(2.0, Number(e.target.value) || 0.35));
+                  updateSelectedObjs((obj) => ({
+                    ...obj,
+                    stitchOverride: {
+                      ...(obj.stitchOverride ?? {}),
+                      densityMm: val,
+                    },
+                  }));
+                }}
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
+                {locale === "vi" ? "Độ dài mũi (mm)" : "Stitch len (mm)"}
+              </label>
+              <input
+                type="number"
+                step={0.2}
+                min={1.0}
+                max={12.0}
+                value={
+                  primarySelectedObj.stitchOverride?.stitchLengthMm ??
+                  primaryObjLayer?.stitchConfig.stitchLengthMm ??
+                  4.3
+                }
+                onChange={(e) => {
+                  const val = Math.max(1.0, Math.min(12.0, Number(e.target.value) || 4.3));
+                  updateSelectedObjs((obj) => ({
+                    ...obj,
+                    stitchOverride: {
+                      ...(obj.stitchOverride ?? {}),
+                      stitchLengthMm: val,
+                    },
+                  }));
+                }}
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
+                {locale === "vi" ? "Bù kéo vải (mm)" : "Pull comp (mm)"}
+              </label>
+              <input
+                type="number"
+                step={0.05}
+                min={0}
+                max={2.0}
+                value={
+                  primarySelectedObj.stitchOverride?.pullCompMm ??
+                  primaryObjLayer?.stitchConfig.pullCompMm ??
+                  0.4
+                }
+                onChange={(e) => {
+                  const val = Math.max(0, Math.min(2.0, Number(e.target.value) || 0));
+                  updateSelectedObjs((obj) => ({
+                    ...obj,
+                    stitchOverride: {
+                      ...(obj.stitchOverride ?? {}),
+                      pullCompMm: val,
+                    },
+                  }));
+                }}
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
+                {t.underlay}
+              </label>
+              <select
+                value={
+                  primarySelectedObj.stitchOverride?.underlay === undefined
+                    ? ""
+                    : primarySelectedObj.stitchOverride.underlay
+                      ? "on"
+                      : "off"
+                }
+                onChange={(e) => {
+                  const v = e.target.value;
+                  updateSelectedObjs((obj) => {
+                    const nextOverride = { ...(obj.stitchOverride ?? {}) };
+                    if (v === "") delete nextOverride.underlay;
+                    else nextOverride.underlay = v === "on";
+                    return { ...obj, stitchOverride: nextOverride };
+                  });
+                }}
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              >
+                <option value="">{t.inheritLayer}</option>
+                <option value="on">{locale === "vi" ? "Bật" : "On"}</option>
+                <option value="off">{locale === "vi" ? "Tắt" : "Off"}</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-600 block mb-0.5">
+                {locale === "vi" ? "Chuyển Layer" : "Move to Layer"}
+              </label>
+              <select
+                value={primarySelectedObj.layerId}
+                onChange={(e) => {
+                  const targetLayer = layers.find((l) => l.id === e.target.value);
+                  if (!targetLayer) return;
+                  updateSelectedObjs((obj) => ({
+                    ...obj,
+                    layerId: targetLayer.id,
+                    fillColor: targetLayer.threadColor.hex,
+                  }));
+                }}
+                className="w-full px-2 py-1 rounded border border-slate-200 bg-white text-xs"
+              >
+                {sortedLayers.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -404,24 +799,48 @@ export default function LayersPanel({
             min={0}
             max={180}
             value={
-              selectedObj.stitchOverride?.angleDeg ??
-              activeLayer?.stitchConfig.angleDeg ??
+              primarySelectedObj.stitchOverride?.angleDeg ??
+              primaryObjLayer?.stitchConfig.angleDeg ??
               45
             }
-            onChange={(e) =>
-              onUpdateObject({
-                ...selectedObj,
+            onChange={(e) => {
+              const deg = Number(e.target.value) || 0;
+              updateSelectedObjs((obj) => ({
+                ...obj,
                 stitchOverride: {
-                  ...(selectedObj.stitchOverride ?? {}),
-                  angleDeg: Number(e.target.value) || 0,
+                  ...(obj.stitchOverride ?? {}),
+                  angleDeg: deg,
                 },
-              })
-            }
+              }));
+            }}
             className="w-full accent-blue-600"
           />
 
+          <div className="flex gap-1.5">
+            {onDigitize && (
+              <button
+                onClick={onDigitize}
+                className="flex-1 py-1.5 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+              >
+                <Sparkles className="w-3 h-3" />
+                {locale === "vi" ? "Áp dụng & Số hóa lại" : "Apply & Re-digitize"}
+              </button>
+            )}
+            <button
+              onClick={() =>
+                updateSelectedObjs((obj) => ({
+                  ...obj,
+                  stitchOverride: undefined,
+                }))
+              }
+              className="py-1.5 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px]"
+            >
+              {locale === "vi" ? "Reset" : "Reset"}
+            </button>
+          </div>
+
           {/* Holes Management */}
-          {selectedObj.type === "polygon" && (
+          {selectedObj && selectedObj.type === "polygon" && (
             <div className="pt-1.5 border-t border-blue-100">
               <div className="text-[11px] font-medium text-slate-700 mb-1 flex justify-between">
                 <span>

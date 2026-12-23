@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { TRANSLATIONS, type Locale } from "@/lib/i18n";
 import { toFriendlyErrorMessage } from "@/lib/friendlyErrors";
+import { deltaE2000, hexToRgb } from "@/lib/threadCatalog";
+import { auditDesignIssues, computeProductionStats } from "@/lib/server/stitchOptimizer";
 import AiStudioModal, { type AiProvider, type AiTaskMode } from "@/components/AiStudioModal";
 import HistoryModal from "@/components/HistoryModal";
 import {
@@ -831,11 +833,14 @@ export default function StudioPage() {
             <span>{locale === "vi" ? "VI" : "EN"}</span>
           </button>
 
-          {digitizedDesign && (
-            <span className="hidden lg:inline text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1 rounded-full font-medium">
-              {digitizedDesign.totalStitches.toLocaleString()} {t.stitchesBadge}
-            </span>
-          )}
+          {digitizedDesign && (() => {
+            const pStats = computeProductionStats(digitizedDesign);
+            return (
+              <span className="hidden lg:inline text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1 rounded-full font-medium">
+                {digitizedDesign.totalStitches.toLocaleString()} {t.stitchesBadge} · ~{pStats.estMinutes}p · {pStats.threadMeters}m
+              </span>
+            );
+          })()}
           <button
             disabled={!digitizedDesign}
             onClick={() => handleExport("dst")}
@@ -1087,6 +1092,57 @@ export default function StudioPage() {
                 prev.map((o) => (o.id === updated.id ? updated : o))
               )
             }
+            onUpdateObjects={setObjects}
+            onSelectObjects={setSelectedObjectIds}
+            onDigitize={handleDigitize}
+            sequenceMode={config.sequenceMode ?? "closest_join"}
+            onSequenceModeChange={(mode) =>
+              setConfig((prev) => ({ ...prev, sequenceMode: mode }))
+            }
+            onOptimiseDesign={() => {
+              setConfig((prev) => ({
+                ...prev,
+                sequenceMode: "closest_join",
+                tieIn: true,
+                tieOff: true,
+              }));
+              handleDigitize();
+            }}
+            onMergeSimilarLayers={() => {
+              if (layers.length < 2) return;
+              pushHistory();
+              const sorted = [...layers].sort((a, b) => a.order - b.order);
+              const kept: Layer[] = [];
+              const remap = new Map<string, Layer>();
+              for (const l of sorted) {
+                const rgb = hexToRgb(l.threadColor.hex);
+                const match = kept.find((k) => deltaE2000(rgb, hexToRgb(k.threadColor.hex)) < 6.0);
+                if (match) {
+                  remap.set(l.id, match);
+                } else {
+                  kept.push(l);
+                  remap.set(l.id, l);
+                }
+              }
+              if (kept.length === sorted.length) {
+                setStatusMessage(locale === "vi" ? "Không có màu nào trùng nhau (ΔE < 6)." : "No similar colors found (ΔE < 6).");
+                return;
+              }
+              setLayers(kept.map((l, idx) => ({ ...l, order: idx })));
+              setObjects((prev) =>
+                prev.map((o) => {
+                  const target = remap.get(o.layerId);
+                  return target ? { ...o, layerId: target.id, fillColor: target.threadColor.hex } : o;
+                })
+              );
+              setActiveLayerId(kept[0].id);
+              setStatusMessage(
+                locale === "vi"
+                  ? `Đã gộp từ ${sorted.length} xuống ${kept.length} màu chỉ (ΔE < 6).`
+                  : `Merged ${sorted.length} layers down to ${kept.length} (ΔE < 6).`
+              );
+            }}
+            issues={digitizedDesign ? auditDesignIssues(digitizedDesign) : []}
             onExtractHole={(objectId, holeIndex) => {
               const target = objects.find((o) => o.id === objectId);
               if (!target) return;
